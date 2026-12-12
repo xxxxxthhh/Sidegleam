@@ -2,39 +2,50 @@
 
 **A quick glance. Back to what matters.**
 
-English · [简体中文](README.zh-CN.md) · [Development log](docs/STATUS.md)
+English · [简体中文](README.zh-CN.md) · [Release](https://github.com/xxxxxthhh/Sidegleam/releases/latest) · [Privacy](PRIVACY.md)
 
-Sidegleam is a native macOS dashboard for markets, briefings and daily tasks. Keep it on a second display or open it on your MacBook.
+A native macOS dashboard for a second display or a MacBook. See your watchlist, portfolio, news and tasks together. Start with a working offline demo. No Sidegleam account, analytics or bundled API keys.
 
-![First Light with synthetic prices, briefing and tasks](docs/assets/first-light-en.png)
+![Offline demo with synthetic quotes, headlines and tasks](docs/assets/demo-en.png)
 
-## First Light · 0.1.0 preview
+## Get started
 
-This offline demo uses fictional prices and sample content. It has no live market connection, model integration, account or system reminders. Nothing shown is investment advice.
-
-- Select one of six instruments. Compare 21, 63 or 252 trading samples and hover over the chart to inspect prices.
-- Open the portfolio arrow to see the four sample positions. Values are in USD. P&L uses the current share count and cost per share. YTD uses the first sample as a simulated year-end close. Neither includes dividends or fees.
-- Open a headline, toggle tasks, switch appearance or change the interface language. Relaunch to reset demo state.
-
-## Run locally
-
-Use macOS 15 or later and an Xcode toolchain with Swift 6 and the macOS 15 SDK or newer. No third-party packages are required.
+Version 1.0 is a **source release**. Use macOS 15 or later and Xcode with Swift 6 and the macOS 15 SDK or newer. There are no third-party packages.
 
 ~~~sh
-git clone https://github.com/xxxxxthhh/Sidegleam.git
+git clone --branch v1.0.0 --depth 1 https://github.com/xxxxxthhh/Sidegleam.git
 cd Sidegleam
 ./scripts/build.sh
 open build/Sidegleam.app
 ~~~
 
-The script creates an ad-hoc signed local app. It does not install, notarize or stop other apps. Use the green window button for full screen. Minimum content size is 1100 × 700 points.
+You can also unpack the [source archive](https://github.com/xxxxxthhh/Sidegleam/releases/tag/v1.0.0) and run the last two commands from that directory. The build produces a locally ad-hoc signed app. Drag it to Applications if desired. No Developer ID signed or notarized binary is distributed.
+
+## Make it yours
+
+Choose **Personal workspace** and confirm. The overview reads local snapshots. Use ⌘1–7 to move between sections, or open settings for appearance, accent, compact navigation, full screen and display selection. Minimum content size is 1100 × 700 points. Each launch starts in Demo.
+
+| Section | First action |
+| --- | --- |
+| [Markets](docs/Markets.md) | Add a ticker such as AAPL. Use zero shares to watch or negative shares for a short position. Add your own Twelve Data key and refresh for daily bars. |
+| [Portfolio](docs/Portfolio.md) | Enter per-share costs in the quote currency. Inspect currency totals, gross exposure, weights and returns simulated from current holdings. |
+| [News](docs/News.md) | Add a public HTTPS RSS or Atom address and refresh. Optional AI summaries show the exact request before you send it. |
+| [Earnings](docs/Earnings.md) | Add a report, try the fictional sample, import JSON or confirm a Twelve Data fetch. Compare estimates, actuals and revisions. |
+| [Tasks](docs/Tasks.md) | Create a local task. Apple Reminders needs an explicit connection and separate write consent. |
+| [Alerts](docs/Alerts.md) | Set a closing price crossing or daily change. Check the local log, set quiet hours or enable macOS notifications. |
+
+**Import** in Markets previews a local JSON array such as `[{"symbol":"AAPL","shares":2,"cost":120}]` or the stocks in a legacy sessions file. Only symbol, shares and cost per share are read. Review before adding new symbols. Existing entries are kept. Exports contain private holdings.
+
+![Markets using synthetic fixtures](docs/assets/markets-en.png)
+
+## Data and limits
+
+Daily bars may be delayed or incomplete. Session calendars cover New York and Toronto. Simulated returns exclude trades, fees and dividends. Alerts require the app and Personal session to be active. Optional 30-minute refresh ends when you leave Personal. No investment advice or trade execution.
+
+Bring your own data subscriptions. Check the [Twelve Data terms](https://twelvedata.com/terms), feed licences and model provider terms before use. Sidegleam grants no redistribution rights to third-party data. See [privacy and storage](PRIVACY.md) and [security](SECURITY.md).
 
 ## Development
 
-Run `swift test` for unit tests or `./scripts/check.sh` for tests, packaging, signature checks and English/Chinese rendering at two sizes. Preview PNGs go to `build/previews/`. See the [engineering guide](AGENTS.md), [migration ledger](docs/MIGRATION.md), [decisions](docs/decisions/0001-first-light.md) and [changelog](CHANGELOG.md).
+Run `swift test` or `./scripts/check.sh` for tests, packaging, signature checks and bilingual rendering. See [contributing](CONTRIBUTING.md), the [engineering log](docs/STATUS.md), [migration ledger](docs/MIGRATION.md) and [changelog](CHANGELOG.md).
 
-## Privacy and license
-
-Demo state lives in memory. No configured feeds, keychain reads, user documents, shell commands or model requests are required by the running dashboard. The explicit developer rendering command writes synthetic screenshots only to the requested directory.
-
-Licensed under [Apache-2.0](LICENSE). The license covers project code and original assets. Company names and ticker symbols identify sample instruments only.
+[Apache-2.0](LICENSE) covers project code and original assets. All dashboard screenshots use synthetic data.

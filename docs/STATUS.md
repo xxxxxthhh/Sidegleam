@@ -1,5 +1,16 @@
 # Engineering log
 
+## 2026-12-12 · 1.0.0 · Source release candidate
+
+Implemented the planned Markets, Portfolio, News, Earnings, Workspace and Personalization slices in one integrated version. The intermediate roadmap numbers were design milestones only. [ADR 0002](decisions/0002-public-source.md) records the privacy and distribution choices. See [CHANGELOG](../CHANGELOG.md) for feature scope.
+
+- Local validation on Apple Silicon with Swift 6.4 included a full SwiftPM build and scripts/check.sh. The integrated run passed 118 XCTest and 14 Swift Testing cases. The build verified the local ad-hoc signature and generated twelve synthetic captures across Demo, Markets and Portfolio, both languages and both sizes. An initial transparent personal workspace background was corrected before capturing the published screenshots.
+- Fixed a Date versus String comparison and an earnings fixture label error during integration. Cross-review identified minor currency normalization, rate-limit starvation, preauthorized Reminders reconnects, unreadable alert archives, pending notification batches and URL secrets. Added regression cases. A simulated permission request and fetch shared a gate and blocked the initial test run. Separate gates and a bounded wait resolved it.
+- Used the public Twelve Data demo credential for AAPL to check header authentication, a 500-row time series and earnings response keys. No personal credentials, portfolio or provider results are shipped. Automated tests use fixtures. Subscription entitlements, third-party rights and accuracy remain the user's responsibility.
+- No end-to-end checks on personal accounts, actual reminders, system notifications, physical external displays, VoiceOver or a physical macOS 15 machine. No notarized binary or formal trademark clearance. See [Actions](https://github.com/xxxxxthhh/Sidegleam/actions) for hosted checks.
+
+The earlier entry below describes only the initial preview and its original plan.
+
 ## 2026-12-12 · First Light · preview
 
 ### Decisions and work completed

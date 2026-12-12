@@ -6,6 +6,20 @@ Sidegleam selectively re-implements behaviour from a private predecessor (called
 
 The decision behind these rules is in [0001-first-light](decisions/0001-first-light.md).
 
+## 1.0 verification addendum
+
+This addendum supersedes the original planning dispositions below for the listed features. The table remains a historical inventory of the legacy suites. No claim of one-to-one parity is intended.
+
+| Area | Current coverage |
+| --- | --- |
+| Import and isolation | WorkspaceTests covers allowlisted preview, duplicate rejection, offline key and transport denial, damaged archives and rate-limit persistence. |
+| Quotes and holdings | MarketDataTests and PortfolioAnalysisTests cover exchange dates, split-adjusted request shape, preservation of minor-unit case, missing inputs and segmented simulations. |
+| News R1, R2 | NewsTests covers request previews, malformed feed rejection and cache preservation. The model cannot acknowledge batches or affect feed identity. |
+| Alerts R3 | PriceAlertsTests checks stale recovery, closed sessions, deduplication, failed archives, quiet hours and cancellation. |
+| Earnings R4 | EarningsTests covers calendar availability, provider errors and revisions without a research file. |
+| Briefing R5 | No scheduled model briefing or shared archive identifier exists. Scheduled generation remains deferred. |
+| Reminders | TaskBoardRemindersTests covers preexisting OS access, separate consent, disconnection and late results. TaskBoardLogicTests and TaskBoardPersistenceTests cover local lifecycle and persistence. |
+
 ## 1. Isolation boundary
 
 The "legacy fact" column is what the legacy source does today. The rule column is what Sidegleam commits to.
