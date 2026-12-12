@@ -14,6 +14,9 @@
 
 - The isolated market module passed 10 XCTest cases on Apple Silicon with Swift 6.4. This covers a subset of the predecessor's calculations. The YTD fixture supplies a year base directly and does not derive exchange calendar boundaries.
 
+- The integrated scripts/check.sh passed locally on macOS 27.2. Ten tests passed, the release app had a valid ad-hoc signature, and four PNGs rendered (en and zh, 1100x700 dark and 1920x1080 light). Initial visual review caught a time-axis offset, faint labels and unused wide-screen space. Anchored the axes, increased contrast, removed the chart height cap and repeated the checks. The source guard looks for selected integration APIs and private paths. It is not runtime monitoring.
+- Live pointer hover, real device switching, concurrent app use, notification behavior and distribution signing have not been tested. CI results are linked to the corresponding commits in [Actions](https://github.com/xxxxxthhh/Sidegleam/actions).
+
 ### Next up
 
 1. Add an injected clock, dated fixtures and year-end selection for a single exchange. Verify holidays, half days, newly listed symbols, stale prices and unit conversions against the predecessor.
