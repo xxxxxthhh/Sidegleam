@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// - \`compact == true\`: a plain thin sparkline sized 76×30.
 /// - \`compact == false\`: a full interactive area chart (at least 180pt tall) with a
-///   dashed grid, trailing USD scale, relative-time labels, hover crosshair,
+///   dashed grid, trailing currency scale, relative-time labels, hover crosshair,
 ///   value tooltip and endpoint dot. Background is transparent so it sits on any
 ///   dark or light card; all drawing is clipped to the view bounds.
 struct PriceChart: View {
@@ -12,6 +12,8 @@ struct PriceChart: View {
     let tint: Color
     let compact: Bool
     let chinese: Bool
+    var currency = "USD"
+    var dates: [String] = []
 
     var body: some View {
         let series = PriceChartMath.sanitized(prices)
@@ -20,7 +22,7 @@ struct PriceChart: View {
                 PriceChartSparkline(prices: series, tint: tint)
                     .frame(width: 76, height: 30)
             } else {
-                PriceChartFull(prices: series, tint: tint, chinese: chinese)
+                PriceChartFull(prices: series, tint: tint, chinese: chinese, currency: currency, dates: dates)
                     .frame(maxWidth: .infinity, minHeight: 180, idealHeight: 240, maxHeight: .infinity)
             }
         }
@@ -63,7 +65,13 @@ fileprivate struct PriceChartFull: View {
     let tint: Color
     let chinese: Bool
 
+    let currency: String
+    let dates: [String]
     @State private var hoverIndex: Int?
+
+    private func amount(_ value: Double) -> String {
+        currency == "USD" ? PriceChartFormat.price(value) : value.formatted(.number.precision(.fractionLength(2...4)))
+    }
 
     private static let axisWidth: CGFloat = 52
     private static let axisGap: CGFloat = 8
@@ -232,10 +240,10 @@ fileprivate struct PriceChartFull: View {
         let placeBottom = point.y < size.height * 0.42
         let width = size.width
         let height = size.height
-        let dayText = PriceChartFormat.tooltipDay(prices.count - 1 - index, chinese: chinese)
+        let dayText = dates.count == prices.count ? dates[index] : PriceChartFormat.tooltipDay(prices.count - 1 - index, chinese: chinese)
 
         return VStack(alignment: .leading, spacing: 2) {
-            Text(PriceChartFormat.price(value))
+            Text(amount(value))
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
@@ -277,7 +285,7 @@ fileprivate struct PriceChartFull: View {
             Color.clear
             ForEach(ticks, id: \.self) { tick in
                 let y = scale.y(tick, height: height)
-                Text(PriceChartFormat.axis(tick, step: step))
+                Text(currency == "USD" ? PriceChartFormat.axis(tick, step: step) : tick.formatted(.number.precision(.fractionLength(0...3))))
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(Color.primary.opacity(0.65))
@@ -291,7 +299,7 @@ fileprivate struct PriceChartFull: View {
             if let index = hovered {
                 let value = prices[index]
                 let y = scale.y(value, height: height)
-                Text(PriceChartFormat.price(value))
+                Text(amount(value))
                     .font(.system(size: 10, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
@@ -318,7 +326,7 @@ fileprivate struct PriceChartFull: View {
             Color.clear
             ForEach(ticks) { tick in
                 let x = span > 0 ? CGFloat(span - tick.daysAgo) / CGFloat(span) * drawWidth : drawWidth
-                Text(tick.label)
+                Text(dates.count == prices.count ? String(dates[span - tick.daysAgo].suffix(5)) : tick.label)
                     .font(.system(size: 10))
                     .foregroundStyle(Color.primary.opacity(0.65))
                     .lineLimit(1)
@@ -356,7 +364,7 @@ fileprivate struct PriceChartFull: View {
         guard let last = prices.last, let first = prices.first else {
             return chinese ? "暂无价格数据" : "No price data"
         }
-        var text = PriceChartFormat.price(last)
+        var text = amount(last)
         if first != 0 {
             text += ", " + PriceChartFormat.percent((last / first - 1) * 100)
         }

@@ -1,0 +1,399 @@
+import XCTest
+@testable import Sidegleam
+
+enum NewsFixtures {
+    static let rss = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+      <channel>
+        <title>Example Wire</title>
+        <link>https://example.com</link>
+        <item>
+          <title>Rates &amp; markets</title>
+          <link>https://example.com/a</link>
+          <guid>a-1</guid>
+          <pubDate>Tue, 01 Dec 2026 08:30:00 GMT</pubDate>
+          <description><![CDATA[<p>First <b>paragraph</b>.</p><p>Second &amp; last.</p>]]></description>
+        </item>
+        <item>
+          <title>Undated item</title>
+          <link>https://example.com/b</link>
+          <description>&lt;i&gt;Escaped&lt;/i&gt; html</description>
+        </item>
+      </channel>
+    </rss>
+    """
+
+    static let atom = """
+    <?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Atom Desk</title>
+      <link rel="self" href="https://example.org/feed.atom"/>
+      <entry>
+        <title type="html">Chip makers rally</title>
+        <link rel="self" href="https://example.org/self/1"/>
+        <link rel="alternate" href="https://example.org/story/1"/>
+        <id>tag:example.org,2026:1</id>
+        <updated>2026-12-02T10:00:00Z</updated>
+        <content type="html">&lt;p&gt;Full content&lt;/p&gt;</content>
+      </entry>
+      <entry>
+        <title>Second</title>
+        <link href="https://example.org/story/2"/>
+        <id>tag:example.org,2026:2</id>
+        <published>2026-12-03T10:00:00.250+08:00</published>
+        <summary>Short summary</summary>
+      </entry>
+    </feed>
+    """
+
+    static let rdf = """
+    <?xml version="1.0"?>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <channel rdf:about="https://example.net/"><title>RDF Feed</title><link>https://example.net/</link></channel>
+      <item rdf:about="https://example.net/1"><title>One</title><link>https://example.net/1</link><dc:date>2026-12-01T00:00:00Z</dc:date><description>Body</description></item>
+    </rdf:RDF>
+    """
+
+    static let emptyRSS = #"<?xml version="1.0"?><rss version="2.0"><channel><title>Quiet</title></channel></rss>"#
+    static let xhtmlLogin = #"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Sign in</title></head><body/></html>"#
+    static let xmlError = #"<?xml version="1.0"?><error><code>500</code><message>Backend down</message></error>"#
+    static let xxe = """
+    <?xml version="1.0"?>
+    <!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+    <rss version="2.0"><channel><title>&xxe;</title></channel></rss>
+    """
+    static let malformed = #"<?xml version="1.0"?><rss version="2.0"><channel><title>Broken</channel></rss>"#
+    static let rssNoChannel = #"<?xml version="1.0"?><rss version="2.0"></rss>"#
+    static let duplicates = """
+    <rss version="2.0"><channel><title>Dup</title>
+    <item><title>One</title><guid>same</guid></item>
+    <item><title>Two</title><guid>same</guid></item>
+    <item><title>Three</title><guid>same</guid></item>
+    </channel></rss>
+    """
+
+    static func response(_ status: Int, url: URL = URL(string: "https://example.com/feed")!) -> HTTPURLResponse {
+        HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+    }
+
+    static func source(_ id: String = "s1", url: String = "https://example.com/feed") -> NewsSource {
+        NewsSource(id: id, url: url, title: nil, addedAt: Date(timeIntervalSince1970: 0))
+    }
+}
+
+/// Thread-safe scripted responses for a fake WebClient.
+final class ScriptedClient: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [Result<(Data, Int), Error>]
+    private(set) var requests: [URLRequest] = []
+
+    init(_ queue: [Result<(Data, Int), Error>]) { self.queue = queue }
+
+    var requestCount: Int { lock.lock(); defer { lock.unlock() }; return requests.count }
+
+    var client: WebClient {
+        WebClient { request in
+            let next: Result<(Data, Int), Error> = self.lock.withLock {
+                self.requests.append(request)
+                return self.queue.isEmpty ? .failure(URLError(.badServerResponse)) : self.queue.removeFirst()
+            }
+            let (data, status) = try next.get()
+            return (data, NewsFixtures.response(status, url: request.url!))
+        }
+    }
+}
+
+final class NewsFeedParserTests: XCTestCase {
+    func testParsesRSSWithHTMLAndDates() throws {
+        let feed = try NewsFeedParser.parse(Data(NewsFixtures.rss.utf8))
+        XCTAssertEqual(feed.kind, .rss)
+        XCTAssertEqual(feed.title, "Example Wire")
+        XCTAssertEqual(feed.entries.count, 2)
+        let first = feed.entries[0]
+        XCTAssertEqual(first.title, "Rates & markets")
+        XCTAssertEqual(first.guid, "a-1")
+        XCTAssertEqual(first.link, "https://example.com/a")
+        XCTAssertEqual(first.snippet, "First paragraph.\nSecond & last.")
+        XCTAssertEqual(first.published, ISO8601DateFormatter().date(from: "2026-12-01T08:30:00Z"))
+        XCTAssertNil(feed.entries[1].published)
+        XCTAssertEqual(feed.entries[1].snippet, "Escaped html")
+    }
+
+    func testParsesAtomPreferringAlternateLinkAndSummary() throws {
+        let feed = try NewsFeedParser.parse(Data(NewsFixtures.atom.utf8))
+        XCTAssertEqual(feed.kind, .atom)
+        XCTAssertEqual(feed.title, "Atom Desk")
+        XCTAssertEqual(feed.entries.map(\.link), ["https://example.org/story/1", "https://example.org/story/2"])
+        XCTAssertEqual(feed.entries[0].snippet, "Full content")
+        XCTAssertEqual(feed.entries[0].published, ISO8601DateFormatter().date(from: "2026-12-02T10:00:00Z"))
+        XCTAssertEqual(feed.entries[1].snippet, "Short summary")
+        XCTAssertNotNil(feed.entries[1].published)
+    }
+
+    func testParsesRDF() throws {
+        let feed = try NewsFeedParser.parse(Data(NewsFixtures.rdf.utf8))
+        XCTAssertEqual(feed.kind, .rdf)
+        XCTAssertEqual(feed.title, "RDF Feed")
+        XCTAssertEqual(feed.entries.first?.title, "One")
+        XCTAssertNotNil(feed.entries.first?.published)
+    }
+
+    func testEmptyValidFeedIsSuccess() throws {
+        let feed = try NewsFeedParser.parse(Data(NewsFixtures.emptyRSS.utf8))
+        XCTAssertEqual(feed.title, "Quiet")
+        XCTAssertTrue(feed.entries.isEmpty)
+    }
+
+    func testRejectsWellFormedNonFeeds() {
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(NewsFixtures.xhtmlLogin.utf8))) {
+            XCTAssertEqual($0 as? NewsFeedError, .notAFeed(root: "html"))
+        }
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(NewsFixtures.xmlError.utf8))) {
+            XCTAssertEqual($0 as? NewsFeedError, .notAFeed(root: "error"))
+        }
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(NewsFixtures.rssNoChannel.utf8))) {
+            guard case .notAFeed = $0 as? NewsFeedError else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testRejectsDoctypeAndEntities() {
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(NewsFixtures.xxe.utf8))) {
+            XCTAssertEqual($0 as? NewsFeedError, .forbiddenDeclaration)
+        }
+        let lower = NewsFixtures.xxe.replacingOccurrences(of: "DOCTYPE", with: "doctype")
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(lower.utf8))) {
+            XCTAssertEqual($0 as? NewsFeedError, .forbiddenDeclaration)
+        }
+    }
+
+    func testMalformedEmptyAndOversized() {
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(NewsFixtures.malformed.utf8))) {
+            guard case .malformed = $0 as? NewsFeedError else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data("  \n".utf8))) {
+            XCTAssertEqual($0 as? NewsFeedError, .emptyResponse)
+        }
+        XCTAssertThrowsError(try NewsFeedParser.parse(Data(count: NewsFeedParser.maxBytes + 1))) {
+            XCTAssertEqual($0 as? NewsFeedError, .tooLarge)
+        }
+    }
+
+    func testDuplicateIdentifiersAreKeptNotDropped() throws {
+        let feed = try NewsFeedParser.parse(Data(NewsFixtures.duplicates.utf8))
+        let items = NewsFeedFetcher.items(from: feed, source: NewsFixtures.source())
+        XCTAssertEqual(items.map(\.title), ["One", "Two", "Three"])
+        XCTAssertEqual(Set(items.map(\.id)).count, 3)
+        XCTAssertEqual(items[0].id, "s1|same")
+        XCTAssertEqual(items[1].id, "s1|same#2")
+    }
+
+    func testSourceAddressValidation() throws {
+        XCTAssertThrowsError(try NewsSource.validatedURL("https://example.com/rss?token=private"))
+        XCTAssertThrowsError(try NewsSource.validatedURL("https://example.com/rss#private"))
+        XCTAssertEqual(try NewsSource.validatedURL(" https://example.com/rss ").absoluteString, "https://example.com/rss")
+        XCTAssertThrowsError(try NewsSource.validatedURL("http://example.com/rss")) { XCTAssertEqual($0 as? NewsFeedError, .notHTTPS) }
+        XCTAssertThrowsError(try NewsSource.validatedURL("file:///etc/hosts")) { XCTAssertNotNil($0 as? NewsFeedError) }
+        XCTAssertThrowsError(try NewsSource.validatedURL("https://user:pw@example.com/rss")) { XCTAssertEqual($0 as? NewsFeedError, .invalidAddress) }
+        XCTAssertThrowsError(try NewsSource.validatedURL("not a url")) { XCTAssertNotNil($0 as? NewsFeedError) }
+    }
+
+    func testOpenableURLOnlyAllowsWebLinks() {
+        func item(_ link: String?) -> NewsItem {
+            NewsItem(id: "x", sourceID: "s", sourceTitle: "S", title: "T", link: link, published: nil, snippet: "")
+        }
+        XCTAssertNotNil(item("https://example.com/a").openableURL)
+        XCTAssertNil(item("javascript:alert(1)").openableURL)
+        XCTAssertNil(item("file:///etc/passwd").openableURL)
+        XCTAssertNil(item(nil).openableURL)
+    }
+
+    func testFetcherMapsHTTPStatusAndTransport() async {
+        let scripted = ScriptedClient([.success((Data(), 503)), .failure(URLError(.timedOut))])
+        let fetcher = NewsFeedFetcher(client: scripted.client)
+        do { _ = try await fetcher.fetch(NewsFixtures.source()); XCTFail("expected error") }
+        catch { XCTAssertEqual(error as? NewsFeedError, .httpStatus(503)) }
+        do { _ = try await fetcher.fetch(NewsFixtures.source()); XCTFail("expected error") }
+        catch { guard case .transport = error as? NewsFeedError else { return XCTFail("\(error)") } }
+        let request = scripted.requests.first
+        XCTAssertEqual(request?.url?.scheme, "https")
+        XCTAssertNil(request?.value(forHTTPHeaderField: "Authorization"))
+    }
+}
+
+@MainActor
+final class NewsStoreTests: XCTestCase {
+    private func tempPersistence() -> NewsPersistence {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("news-tests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return NewsPersistence(fileURL: dir.appendingPathComponent("news.json"))
+    }
+
+    func testNothingIsReadOrFetchedBeforeExplicitActions() {
+        let scripted = ScriptedClient([])
+        let persistence = tempPersistence()
+        let store = NewsStore(persistence: persistence, client: scripted.client)
+        XCTAssertFalse(store.loaded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.fileURL.path))
+        store.loadIfNeeded()
+        XCTAssertEqual(scripted.requestCount, 0)
+        XCTAssertTrue(store.sources.isEmpty)
+    }
+
+    func testFailedRefreshKeepsCachedStories() async throws {
+        let scripted = ScriptedClient([
+            .success((Data(NewsFixtures.rss.utf8), 200)),
+            .success((Data(NewsFixtures.xhtmlLogin.utf8), 200)),
+            .success((Data("oops".utf8), 500))
+        ])
+        let store = NewsStore(persistence: tempPersistence(), client: scripted.client)
+        store.loadIfNeeded()
+        let source = try store.addSource("https://example.com/feed")
+
+        store.refresh(); await store.waitForRefresh()
+        XCTAssertEqual(store.items(for: nil).count, 2)
+        XCTAssertEqual(store.sources.first?.title, "Example Wire")
+        guard case .ok = store.status[source.id] else { return XCTFail("expected ok") }
+
+        store.refresh(); await store.waitForRefresh()
+        XCTAssertEqual(store.status[source.id], .failed(.notAFeed(root: "html")))
+        XCTAssertEqual(store.items(for: source.id).count, 2, "cache must survive an HTML page")
+
+        store.refresh(); await store.waitForRefresh()
+        XCTAssertEqual(store.status[source.id], .failed(.httpStatus(500)))
+        XCTAssertEqual(store.items(for: source.id).map(\.title), ["Rates & markets", "Undated item"])
+        XCTAssertFalse(store.isRefreshing)
+    }
+
+    func testPersistenceRoundTripAndSavedItemsDoNotCopySnippets() async throws {
+        let persistence = tempPersistence()
+        let scripted = ScriptedClient([.success((Data(NewsFixtures.rss.utf8), 200))])
+        let store = NewsStore(persistence: persistence, client: scripted.client, now: { Date(timeIntervalSince1970: 1_000) })
+        store.loadIfNeeded()
+        try store.addSource("https://example.com/feed")
+        store.refresh(); await store.waitForRefresh()
+        let item = try XCTUnwrap(store.items(for: nil).first)
+        store.toggleSaved(item)
+        XCTAssertTrue(store.isSaved(item.id))
+
+        let savedJSON = String(decoding: try JSONEncoder().encode(store.saved), as: UTF8.self)
+        XCTAssertFalse(savedJSON.contains("snippet"))
+        XCTAssertFalse(savedJSON.contains("First paragraph"))
+
+        let reopened = NewsStore(persistence: persistence, client: ScriptedClient([]).client)
+        reopened.loadIfNeeded()
+        XCTAssertEqual(reopened.sources.count, 1)
+        XCTAssertEqual(reopened.saved.map(\.id), [item.id])
+        XCTAssertEqual(reopened.items(for: nil).count, 2)
+
+        reopened.removeSource(reopened.sources[0].id)
+        XCTAssertTrue(reopened.items(for: nil).isEmpty)
+        XCTAssertEqual(reopened.saved.count, 1, "saved items outlive their source")
+    }
+
+    func testDuplicateSourceAndRejectedSource() throws {
+        let store = NewsStore(persistence: tempPersistence(), client: ScriptedClient([]).client)
+        store.loadIfNeeded()
+        let a = try store.addSource("https://example.com/feed")
+        let b = try store.addSource("https://example.com/feed")
+        XCTAssertEqual(a.id, b.id)
+        XCTAssertThrowsError(try store.addSource("http://example.com/feed"))
+        XCTAssertEqual(store.sources.count, 1)
+    }
+
+    func testCancelAllStopsRefreshAndKeepsState() async throws {
+        let slow = WebClient { request in
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            return (Data(NewsFixtures.rss.utf8), NewsFixtures.response(200, url: request.url!))
+        }
+        let store = NewsStore(persistence: tempPersistence(), client: slow)
+        store.loadIfNeeded()
+        let source = try store.addSource("https://example.com/feed")
+        store.refresh()
+        XCTAssertTrue(store.isRefreshing)
+        XCTAssertEqual(store.status[source.id], .loading)
+        let started = Date()
+        store.cancelAll()
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertEqual(store.status[source.id], .idle)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(store.items(for: nil).isEmpty)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+}
+
+final class NewsSummaryTests: XCTestCase {
+    private let item = NewsItem(id: "s1|a-1", sourceID: "s1", sourceTitle: "Example Wire", title: "Rates & markets",
+                                link: "https://example.com/a", published: Date(timeIntervalSince1970: 1_796_000_000),
+                                snippet: "First paragraph.")
+
+    func testRequestContainsOnlySelectedStory() throws {
+        let request = try NewsSummaryRequest.make(item: item, settings: NewsAISettings(enabled: true), chinese: false)
+        XCTAssertEqual(request.endpoint.absoluteString, "https://api.openai.com/v1/chat/completions")
+        XCTAssertEqual(request.itemID, item.id)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["model", "messages", "temperature"])
+        let messages = try XCTUnwrap(object["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertTrue(messages[1]["content"]!.contains("Snippet: First paragraph."))
+        XCTAssertFalse(request.bodyPreview.contains("https://example.com/a"), "links are not sent")
+        let urlRequest = request.urlRequest(apiKey: "test-key")
+        XCTAssertEqual(urlRequest.httpBody, request.body, "preview bytes are the sent bytes")
+        XCTAssertEqual(urlRequest.httpMethod, "POST")
+
+        let zh = try NewsSummaryRequest.make(item: item, settings: NewsAISettings(), chinese: true)
+        XCTAssertTrue(zh.bodyPreview.contains("简体中文"))
+    }
+
+    func testRequestValidation() {
+        var settings = NewsAISettings()
+        settings.endpoint = "http://api.example.com/v1/chat/completions"
+        XCTAssertThrowsError(try NewsSummaryRequest.make(item: item, settings: settings, chinese: false))
+        settings = NewsAISettings(); settings.model = "  "
+        XCTAssertThrowsError(try NewsSummaryRequest.make(item: item, settings: settings, chinese: false)) {
+            XCTAssertEqual($0 as? NewsSummaryError, .missingModel)
+        }
+        let empty = NewsItem(id: "e", sourceID: "s", sourceTitle: "S", title: "T", link: nil, published: nil, snippet: "")
+        XCTAssertThrowsError(try NewsSummaryRequest.make(item: empty, settings: NewsAISettings(), chinese: false)) {
+            XCTAssertEqual($0 as? NewsSummaryError, .emptySnippet)
+        }
+    }
+
+    func testResponseParsing() throws {
+        let ok = Data(#"{"choices":[{"message":{"role":"assistant","content":"  A summary. "}}]}"#.utf8)
+        XCTAssertEqual(try NewsSummaryRequest.parseResponse(data: ok, status: 200), "A summary.")
+        XCTAssertThrowsError(try NewsSummaryRequest.parseResponse(data: Data(#"{"choices":[]}"#.utf8), status: 200)) {
+            XCTAssertEqual($0 as? NewsSummaryError, .invalidReply)
+        }
+        let err = Data(#"{"error":{"message":"Invalid API key"}}"#.utf8)
+        XCTAssertThrowsError(try NewsSummaryRequest.parseResponse(data: err, status: 401)) {
+            XCTAssertEqual($0 as? NewsSummaryError, .http(401, "Invalid API key"))
+        }
+    }
+
+    func testSendRequiresKeyAndUsesBearer() async throws {
+        let scripted = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Done"}}]}"#.utf8), 200))])
+        let request = try NewsSummaryRequest.make(item: item, settings: NewsAISettings(), chinese: false)
+        do { _ = try await request.send(apiKey: " ", client: scripted.client); XCTFail("expected missing key") }
+        catch { XCTAssertEqual(error as? NewsSummaryError, .missingKey) }
+        XCTAssertEqual(scripted.requestCount, 0, "nothing is sent without a key")
+        let text = try await request.send(apiKey: "test-key", client: scripted.client)
+        XCTAssertEqual(text, "Done")
+        XCTAssertEqual(scripted.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
+    }
+
+    @MainActor
+    func testControllerNeverSendsOnPrepare() async throws {
+        let scripted = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Done"}}]}"#.utf8), 200))])
+        let controller = NewsSummaryController(client: scripted.client, readKey: { _ in "test-key" })
+        controller.prepare(item: item, settings: NewsAISettings(enabled: true), chinese: false)
+        guard case .preview(let request) = controller.phase else { return XCTFail("expected preview") }
+        XCTAssertEqual(scripted.requestCount, 0)
+        controller.send(request, chinese: false)
+        for _ in 0..<50 where scripted.requestCount == 0 || controller.phase == .sending(request) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(controller.phase, .done(itemID: item.id, text: "Done"))
+        XCTAssertEqual(scripted.requestCount, 1)
+    }
+}

@@ -12,7 +12,14 @@ struct Dashboard: View {
     @State private var demoInfo = false
     private let items = DemoMarket.instruments
 
-    init(chinese: Bool) { _chinese = State(initialValue: chinese) }
+    let openPersonal: (Bool, ColorScheme?) -> Void
+    @State private var confirm = false
+
+    init(chinese: Bool, scheme: ColorScheme? = nil, openPersonal: @escaping (Bool, ColorScheme?) -> Void) {
+        _chinese = State(initialValue: chinese)
+        _scheme = State(initialValue: scheme)
+        self.openPersonal = openPersonal
+    }
     private var stock: Instrument { items[selected] }
     private var dark: Bool { (scheme ?? systemScheme) == .dark }
     private var accent: Color { dark ? Color(red: 0.43, green: 0.88, blue: 0.74) : Color(red: 0.02, green: 0.43, blue: 0.34) }
@@ -83,6 +90,16 @@ struct Dashboard: View {
             }
             Spacer()
             Text(tr("Simulated data  ·  USD", "模拟数据  ·  美元")).font(.callout).foregroundStyle(.secondary)
+            Button { confirm = true } label: {
+                Label(tr("Personal workspace", "个人空间"), systemImage: "person.crop.circle")
+                    .font(.callout.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(accent.opacity(0.14), in: Capsule())
+            }
+            .confirmationDialog(tr("Enter personal workspace?", "进入个人空间？"), isPresented: $confirm, titleVisibility: .visible) {
+                Button(tr("Continue", "继续")) { openPersonal(chinese, scheme) }
+            } message: {
+                Text(tr("Personal lists and caches are stored on this Mac. External services require separate action. Leaving the demo resets its sample tasks.", "个人列表和缓存保存在此 Mac 上。外部服务需另行启用。离开演示会重置模拟待办。"))
+            }
             Divider().frame(height: 18)
             Button(chinese ? "English" : "简体中文") { chinese.toggle() }.font(.body.weight(.medium))
             Button { scheme = dark ? .light : .dark } label: {

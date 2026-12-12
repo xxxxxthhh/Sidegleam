@@ -1,0 +1,9 @@
+# Markets
+
+Sidegleam opens in offline Demo. To request live daily prices, switch to Personal, choose Twelve Data, and supply a provider key. Enter an equity ticker such as `AAPL` or qualify its exchange as in `SHOP:TSX`. The history client requests up to 500 daily rows for each symbol requested by Personal.
+
+Each HTTPS GET sends the ticker and optional exchange code to Twelve Data and sends the key in the Authorization header. The request contains no holdings, costs, portfolio values, or account information beyond the provider key. The market data client receives its transport and key from the caller. It has no storage, Keychain access, logging, or scheduler. Twelve Data may limit requests by plan. Sidegleam uses the provider's Retry-After interval when available and defaults to 60 seconds for a missing or invalid header.
+
+Prices are daily closes per share in the provider's reported currency. The client requests split adjustment and excludes dividend adjustment. YTD price return uses the close from the last scheduled trading session of the previous exchange-local year. If that session's close is missing or invalid, the YTD base is unavailable. Daily rows are sorted and validated before use. A live row dated today may still be forming during trading, and a row received during trading needs a refresh after close. A history missing the latest completed daily session is stale.
+
+New York and Toronto schedules use exchange-local time, including daylight saving, recurring holidays, and scheduled early closes. New York pre-market and after-hours labels are approximate. Toronto labels cover regular trading. Calendars cannot predict emergency closures, venue-specific exceptions, or provider publication delays. Other exchange time zones can supply prices, with session and YTD base unavailable and freshness marked stale. Daily bars provide no real-time or extended-hours quote.
