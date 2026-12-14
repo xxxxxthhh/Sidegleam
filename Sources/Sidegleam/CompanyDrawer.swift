@@ -173,6 +173,8 @@ struct CompanySnapshot {
     let verdict: ResearchVerdict?
     let researchSummary: CompanyResearch?
     let staleVerdict: ResearchVerdict?
+    /// `CompanyContext.relatedListing`: the other Alphabet share class's records, offered only as labeled links.
+    let related: (symbol: String, verdictID: String?, hasReports: Bool)?
     struct MonthForecast {
         let month: String
         let passed: Bool
@@ -268,6 +270,7 @@ struct CompanySnapshot {
         prices = CompanyPrices(symbol: symbol, positions: positions, quotes: quotes, ticks: ticks, regular: regular, now: now)
         verdict = context.latestVerdict(symbol)
         staleVerdict = context.staleVerdict(symbol)
+        related = context.relatedListing(for: symbol)
         researchSummary = CompanyResearch(verdict, benchmark: context.benchmark, quotes: quotes, now: now)
         calendar = context
         earningsState = EarningsState(symbol: symbol, context: context, quote: quotes[symbol], now: now)
@@ -328,6 +331,8 @@ extension View {
     /// `news`: the workspace's own store, enabling ranked-event stars; nil in demos.
     /// `monitor(symbol, verdict, item)`: a tracking-item Edit in either report group closes the drawer and opens that exact
     /// item in the Research sheet. Never offered from Research itself (no nested sheet) or without a callback.
+    /// Only `.page` drawers (Markets, News) link the other Alphabet share class: its exact verdict through `research` or its
+    /// Earnings list through `earnings` with no report, after closing the drawer.
     func companyOverlay(chinese: Bool, list: Watchlist, detail: Binding<CompanySnapshot?>, origin: CompanyOrigin = .page, news: NewsStore? = nil,
                         research: @escaping (String?, String?) -> Void, earnings: @escaping (String, String?) -> Void,
                         monitor: ((String, String, String) -> Void)? = nil) -> some View {
@@ -350,7 +355,12 @@ extension View {
                         }, editMonitor: origin.fromResearch ? nil : monitor.map { open in { verdict, item in
                             detail.wrappedValue = nil
                             open(data.symbol, verdict, item)
-                        }
+                        } }, relatedResearch: { (symbol: String, id: String) in
+                            detail.wrappedValue = nil
+                            research(symbol, id)
+                        }, relatedEarnings: { (symbol: String) in
+                            detail.wrappedValue = nil
+                            earnings(symbol, nil)
                         }).environment(\.indicatorChartFormat, data.quoteFormat(in: list)).shadow(radius: 12)
                     }
                 }
@@ -402,6 +412,10 @@ struct CompanyDrawer: View {
     var report: ((String) -> Void)? = nil
     /// Edits one tracking item (verdict ID, item ID) of either report group; nil keeps both groups read-only.
     var editMonitor: ((String, String) -> Void)? = nil
+    /// Opens the other share class's exact verdict (symbol, verdict ID); nil, or any origin but `.page`, hides the link.
+    var relatedResearch: ((String, String) -> Void)? = nil
+    /// Opens the other share class's Earnings list; nil, or any origin but `.page`, hides the link.
+    var relatedEarnings: ((String) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
     private var palette: ResearchPalette { ResearchPalette(dark: scheme == .dark) }
     private func t(_ en: String, _ zh: String) -> String { chinese ? zh : en }
@@ -441,6 +455,7 @@ struct CompanyDrawer: View {
                         }
                     } else { prices(data.prices, palette: palette) }
                     if data.unavailable { Label(t("Some local records are unavailable.", "部分本地记录无法读取。"), systemImage: "exclamationmark.triangle").foregroundStyle(palette.warn) }
+                    relatedLinks
                     Divider()
                     HStack {
                         Text(origin.fromResearch ? t("Current research", "当前研究") : t("Research stance", "研究立场")).font(.headline)
@@ -478,6 +493,32 @@ struct CompanyDrawer: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6).textSelection(.enabled)
             }
         }.padding(18).frame(width: 410).frame(maxHeight: .infinity).background(palette.surface)
+    }
+
+    /// Compact links to records saved under the other Alphabet share class. Never merges them into this listing.
+    @ViewBuilder private var relatedLinks: some View {
+        if origin == .page, let related = data.related {
+            let openResearch: (() -> Void)? = related.verdictID.flatMap { id in relatedResearch.map { open in { open(related.symbol, id) } } }
+            let openEarnings: (() -> Void)? = related.hasReports ? relatedEarnings.map { open in { open(related.symbol) } } : nil
+            if openResearch != nil || openEarnings != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(t("Other share class \(related.symbol) · prices stay on \(data.symbol)",
+                           "另一类股 \(related.symbol) · 股价仍按 \(data.symbol)"))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    HStack(spacing: 8) {
+                        if let openResearch {
+                            Button(t("\(related.symbol) research", "\(related.symbol) 研究"), systemImage: "arrow.up.right", action: openResearch)
+                                .help(t("Opens the verdict saved under \(related.symbol)", "打开记在 \(related.symbol) 下的判断"))
+                        }
+                        if let openEarnings {
+                            Button(t("\(related.symbol) earnings", "\(related.symbol) 财报"), systemImage: "arrow.up.right", action: openEarnings)
+                                .help(t("Opens the Earnings list for \(related.symbol)", "打开 \(related.symbol) 的财报列表"))
+                        }
+                    }.controlSize(.small)
+                }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 8))
+            }
+        }
     }
 
     @ViewBuilder func prices(_ data: CompanyPrices, palette: ResearchPalette) -> some View {

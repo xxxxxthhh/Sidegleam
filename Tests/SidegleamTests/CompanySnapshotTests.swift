@@ -3,6 +3,44 @@ import Testing
 @testable import Sidegleam
 
 struct CompanySnapshotTests {
+    @Test func shareClassLinksOpenOtherRecordsWithoutChangingTheSelectedListing() throws {
+        let today = "2026-10-23"
+        let now = try Date("2026-10-23T22:00:00Z", strategy: .iso8601)
+        var verdict = try #require(ResearchSample.verdicts(today: today).first)
+        verdict.symbol = "GOOG"
+        verdict.stanceDay = today
+        verdict.sample = false
+        verdict.archived = false
+        verdict.stale = nil
+        let report = EarningsEvent(symbol: "GOOG", day: "2026-10-20", epsActual: 2, updatedAt: now)
+        let context = CompanyContext(verdicts: [verdict], events: [report], today: today)
+        let link = try #require(context.relatedListing(for: "GOOGL"))
+        #expect(link.symbol == "GOOG" && link.verdictID == verdict.id && link.hasReports)
+        let focus = ResearchFocus.resolve(symbol: link.symbol, id: link.verdictID, alert: nil, in: [verdict], today: today, canDraft: true)
+        #expect(focus == .select(verdict.id, .active, updated: false))
+        #expect(context.lastReport(link.symbol, today: today)?.id == report.id)
+        #expect(context.relatedListing(for: "GOOGL:TSX") == nil)
+        let positions = [Position(symbol: "GOOGL", shares: 2, cost: 30), Position(symbol: "GOOG", shares: 7, cost: 80)]
+        func history(_ symbol: String, _ price: Double) -> QuoteHistory {
+            QuoteHistory(symbol: symbol, currency: "USD", timezone: "America/New_York",
+                         bars: [DailyPrice(day: today, close: price)], fetchedAt: now)
+        }
+        let news = NewsItem(id: "test", sourceID: "feed", sourceTitle: "Test", title: "GOOG earnings", link: nil, published: now, snippet: "")
+        let drawer = CompanySnapshot(symbol: "GOOGL", positions: positions, quotes: ["GOOGL": history("GOOGL", 40), "GOOG": history("GOOG", 90)],
+                                     context: context, news: [news], now: now)
+        #expect(drawer.prices.position?.marketValue == 80 && drawer.prices.position?.gain == 20)
+        #expect(drawer.verdict == nil && drawer.last == nil && drawer.stories.isEmpty)
+    }
+
+    @Test func otherShareClassCalendarNeedsANonSampleReleaseDate() throws {
+        let sample = EarningsEvent(symbol: "GOOGL", day: "2026-10-23", source: .sample, updatedAt: .now)
+        let call = EarningsEvent(symbol: "GOOGL", day: "2026-10-24", callOnly: true, updatedAt: .now)
+        #expect(CompanyContext(events: [sample, call]).relatedListing(for: "GOOG") == nil)
+        let report = EarningsEvent(symbol: "GOOGL", day: "2026-10-23", updatedAt: .now)
+        let link = try #require(CompanyContext(events: [report]).relatedListing(for: "GOOG"))
+        #expect(link.symbol == "GOOGL" && link.verdictID == nil && link.hasReports)
+    }
+
     @MainActor @Test func overnightAndFridayReplayKeepSeparateCloseDates() throws {
         let list = try Watchlist.syntheticOvernightDates()
         let trade = try #require(list.ticks["QZNT"])

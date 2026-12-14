@@ -110,6 +110,22 @@ struct CompanyContext {
         reports[symbol]?.filter { $0.isReported && $0.day <= today }.max { $0.day < $1.day }
     }
 
+    /// Alphabet's two US share classes share company-level research and reports. Only the bare codes pair; a code with an
+    /// exchange suffix (such as `GOOGL.MX`) or any other listing never does.
+    static let shareClasses = ["GOOGL": "GOOG", "GOOG": "GOOGL"]
+
+    /// The other share class's own records, for an explicitly labeled company-drawer link only. Every exact match stays as
+    /// it is: price, position, valuation, badges, stance, earnings and news keep reading the selected code. `verdictID` is the
+    /// other code's latest usable verdict (non-sample, active, not future-dated); `hasReports` means a registered non-sample
+    /// release date. Nil when neither exists.
+    func relatedListing(for symbol: String) -> (symbol: String, verdictID: String?, hasReports: Bool)? {
+        guard let other = Self.shareClasses[symbol] else { return nil }
+        let verdictID = latestVerdict(other)?.id
+        let hasReports = reports[other]?.isEmpty == false
+        guard verdictID != nil || hasReports else { return nil }
+        return (other, verdictID, hasReports)
+    }
+
     func nextReport(_ symbol: String, today: String, now: Date? = nil, quote: QuoteHistory? = nil) -> EarningsEvent? {
         EarningsPlacement.nextRelease(reports[symbol] ?? [], today: today, now: now, quote: quote)
     }
