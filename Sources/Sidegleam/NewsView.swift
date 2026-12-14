@@ -162,7 +162,7 @@ struct NewsView: View {
         switch selection {
         case .all: return store.items(for: nil)
         case .source(let id): return store.items(for: id)
-        case .saved: return []
+        case .saved, .savedEvents, .ranked: return []
         }
     }
 
@@ -220,6 +220,8 @@ struct NewsView: View {
         switch selection {
         case .all: return t("All stories", "全部新闻")
         case .saved: return t("Saved", "已收藏")
+        case .savedEvents: return t("Saved events", "已收藏事件")
+        case .ranked: return t("Ranked events", "已排序事件")
         case .source(let id):
             let source = store.sources.first { $0.id == id }
             return source?.title ?? source?.url ?? t("Source", "订阅源")
@@ -328,6 +330,8 @@ struct NewsView: View {
 
 enum NewsSidebarSelection: Hashable {
     case all
+    case savedEvents
+    case ranked
     case saved
     case source(String)
 }

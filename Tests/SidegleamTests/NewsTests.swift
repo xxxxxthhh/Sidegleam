@@ -598,6 +598,134 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertEqual(client.requestCount, 0)
     }
 
+    func testSavedEventSurvivesRankingRemovalWithoutFeedText() throws {
+        let disk = tempPersistence()
+        let client = ScriptedClient([])
+        let stamp = Date(timeIntervalSince1970: 1_796_000_000)
+        let items = ["[ABC:TSX] Update", "Other report"].map { title in
+            NewsItem(id: title, sourceID: "wire", sourceTitle: "Wire", title: title,
+                     link: "https://example.org/story", published: stamp, snippet: "PRIVATE SNIPPET")
+        }
+        let event = NewsRankedEvent(id: "e", batchID: "b", title: "Grouped report", importance: .low,
+                                    members: items.map(NewsRankedMember.init), rankedAt: stamp, model: "fixture")
+        var state = NewsState()
+        state.ranking.events = [event]
+        state.saved = [SavedNewsItem(item: items[0], savedAt: stamp)]
+        try disk.save(state)
+        func open() -> NewsStore {
+            let store = NewsStore(persistence: disk, client: client.client, now: { stamp })
+            store.loadIfNeeded()
+            return store
+        }
+        let original = open()
+        XCTAssertTrue(original.saveEvent(event))
+        XCTAssertFalse(original.saveEvent(event))
+        let file = disk.fileURL.deletingPathExtension().appendingPathExtension("events.json")
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("PRIVATE SNIPPET"))
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+        state.ranking.events = []
+        try disk.save(state)
+        let reopened = open()
+        XCTAssertTrue(reopened.rankedEvents.isEmpty)
+        XCTAssertFalse(reopened.saveEvent(event))
+        let entry = try XCTUnwrap(reopened.savedEvents.entry("e"))
+        XCTAssertEqual(entry.event, event)
+        let filter = NewsSelection(positions: [Position(symbol: "ABC:TSX", shares: -1)], onlyHeld: true, query: "wire other")
+        XCTAssertTrue(filter.includes(entry.event))
+        XCTAssertTrue(filter.held(entry.event))
+        XCTAssertEqual(NewsCompany.symbols(entry.event), ["ABC:TSX"])
+        XCTAssertEqual(NewsEventSources(entry.event, chinese: false).names, ["Wire"])
+        XCTAssertEqual(entry.event.members.count, 2)
+        XCTAssertFalse(NewsSelection(positions: [Position(symbol: "ABC", shares: 1)], onlyHeld: true, query: "").held(entry.event))
+        XCTAssertTrue(reopened.savedEvents.remove(entry))
+        XCTAssertFalse(original.savedEvents.remove(entry))
+        XCTAssertEqual(original.savedEvents.failure, .conflict)
+        XCTAssertEqual(open().saved, state.saved)
+        XCTAssertTrue(open().savedEvents.entries.isEmpty)
+        XCTAssertEqual(client.requestCount, 0)
+        let future = Data(#"{"version":2,"entries":[]}"#.utf8)
+        try future.write(to: file)
+        let locked = open()
+        XCTAssertEqual(locked.savedEvents.failure, .invalid)
+        XCTAssertFalse(locked.savedEvents.save(event, at: stamp))
+        XCTAssertEqual(try Data(contentsOf: file), future)
+    }
+
+    func testSavedRankedMatchesSurviveEvictionAndRejectReusedIDs() throws {
+        let persistence = tempPersistence()
+        let client = ScriptedClient([])
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        func member(_ suffix: String) -> NewsRankedMember {
+            NewsRankedMember(item: NewsItem(id: "shared", sourceID: "s", sourceTitle: "Wire", title: "Update",
+                                            link: "https://example.org/" + suffix, published: now, snippet: ""))
+        }
+        let target = member("original")
+        let saved = SavedNewsItem(member: target, savedAt: now, rowID: "bookmark-1")
+        func event(_ id: String, _ age: Double, _ item: NewsRankedMember) -> NewsRankedEvent {
+            NewsRankedEvent(id: id, batchID: id, title: "Update", importance: .low,
+                            members: [item], rankedAt: now - age, model: "fixture")
+        }
+        var state = NewsState()
+        state.saved = [saved]
+        state.ranking.events = [event("old", 3600, target), event("wrong", 0, member("replacement")),
+                                event("new", 20, target), event("duplicate", 1, target), event("duplicate", 2, target)]
+        try persistence.save(state)
+        let store = NewsStore(persistence: persistence, client: client.client)
+        store.loadIfNeeded()
+        XCTAssertEqual(store.savedReading(saved), .missing)
+        let matches = store.rankedMatches(for: saved)
+        XCTAssertEqual(matches.map(\.id), ["new", "old"])
+        let day = Calendar.current.startOfDay(for: now)
+        let filter = NewsSelection(positions: [], onlyHeld: false, query: "")
+        XCTAssertTrue(filter.days(matches, expanded: []).flatMap(\.visible).isEmpty)
+        XCTAssertEqual(filter.days(matches, expanded: [day]).flatMap(\.visible).count, 2)
+        XCTAssertTrue(store.removeSaved(saved))
+        XCTAssertTrue(store.rankedMatches(for: saved).isEmpty)
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    func testSameHeadlineDifferentLinkRestoresOnlyMatchingCache() throws {
+        let persistence = tempPersistence()
+        let client = ScriptedClient([])
+        let stamp = Date(timeIntervalSince1970: 1_796_000_000)
+        func story(_ link: String) -> NewsItem {
+            NewsItem(id: "reused", sourceID: "s", sourceTitle: "Wire", title: "Updates", link: link, published: stamp, snippet: "cache only")
+        }
+        let old = story("https://example.org/old")
+        let new = story("https://example.org/new")
+        var state = NewsState()
+        state.sources = [NewsSource(id: "s", url: "https://example.org/rss", title: "Wire", addedAt: stamp)]
+        state.saved = [SavedNewsItem(item: old, savedAt: stamp)]
+        state.cache["s"] = NewsFeedSnapshot(title: "Wire", items: [new], fetchedAt: stamp)
+        try persistence.save(state)
+        let store = NewsStore(persistence: persistence, client: client.client)
+        store.loadIfNeeded()
+        XCTAssertNil(store.savedItem(NewsRankedMember(item: new)))
+        store.toggleSaved(new)
+        let reopened = NewsStore(persistence: persistence, client: client.client)
+        reopened.loadIfNeeded()
+        let original = try XCTUnwrap(reopened.savedItem(NewsRankedMember(item: old)))
+        let latest = try XCTUnwrap(reopened.savedItem(NewsRankedMember(item: new)))
+        XCTAssertEqual(reopened.savedReading(original), .changed)
+        XCTAssertEqual(reopened.savedReading(latest), .cached(new))
+        XCTAssertEqual(latest.storyID, original.storyID)
+        XCTAssertNotEqual(latest.id, original.id)
+        var evicted = try persistence.load()
+        evicted.cache = [:]
+        try persistence.save(evicted)
+        let offline = NewsStore(persistence: persistence, client: client.client)
+        offline.loadIfNeeded()
+        XCTAssertEqual(offline.savedReading(original), .missing)
+        XCTAssertEqual(offline.savedReading(latest), .missing)
+        XCTAssertEqual(offline.saved.count, 2)
+        XCTAssertTrue(reopened.removeSaved(original))
+        XCTAssertEqual(reopened.saved, [latest])
+        reopened.toggleSaved(new)
+        XCTAssertTrue(reopened.saved.isEmpty)
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
     func testRetryLocalSavePreservesFetchedStoriesWithoutAnotherRequest() async throws {
         let disk = tempPersistence()
         let client = ScriptedClient([.success((Data(NewsFixtures.rss.utf8), 200))])
