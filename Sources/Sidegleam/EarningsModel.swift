@@ -894,6 +894,17 @@ final class EarningsStore {
         return commit(EarningsMath.sorted(rest), correctedResultID: movedResult ? event.id : nil)
     }
 
+    func linkResearch(_ verdict: ResearchVerdict?, to eventID: String, today: String) {
+        guard let index = events.firstIndex(where: { $0.id == eventID }), events[index].source != .sample else { return }
+        if let verdict {
+            guard verdict.active, !verdict.sample, verdict.stanceDay <= today,
+                  verdict.symbol == events[index].symbol, !verdict.id.isEmpty else { return }
+        }
+        var copy = events
+        copy[index].researchID = verdict?.id
+        commit(copy)
+    }
+
     func delete(id: String) {
         commit(events.filter { $0.id != id })
     }

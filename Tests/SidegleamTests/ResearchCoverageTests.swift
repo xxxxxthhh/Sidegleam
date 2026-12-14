@@ -58,6 +58,70 @@ struct ResearchCoverageTests {
         }
     }
 
+    @Test func linkedSourceCannotIncreasePersonalCount() throws {
+        let today = "2026-11-01"
+        var verdict = try #require(ResearchSample.verdicts(today: today).first { !$0.monitoring.isEmpty })
+        verdict.sample = false
+        verdict.archived = false
+        var item = verdict.monitoring[0]
+        item.latest = "Q1"
+        item.reading = nil
+        item.readingAsOf = nil
+        item.sourceReading = ResearchSourceReading(latest: "Q1 FY2027", reading: .within, day: "2026-10-24")
+        verdict.monitoring = [item]
+        var report = EarningsEvent(symbol: verdict.symbol, day: "2026-10-22", researchID: verdict.id, updatedAt: .now)
+        report.fiscalPeriod = "Q1 FY2027"
+        let pending = CompanyContext(verdicts: [verdict], today: today)
+        #expect(pending.monitoring(for: report, today: today)?.rows.first?.sourceCoverage == nil)
+        report.epsActual = 0
+        let context = CompanyContext(verdicts: [verdict], events: [report], today: today)
+        let row = try #require(context.monitoring(for: report, today: today)?.rows.first)
+        #expect(row.sourceCoverage == .matched && row.coverage == .unverified)
+        #expect(context.readingsSinceReport(verdict, today: today) == 0)
+        report.researchID = "missing"
+        #expect(context.monitoring(for: report, today: today) == nil)
+    }
+
+    @Test func personalReviewUsesTheSelectedReportAndExactListing() throws {
+        let today = "2026-11-01"
+        var verdict = try #require(ResearchSample.verdicts(today: today).first { !$0.monitoring.isEmpty })
+        verdict.sample = false
+        verdict.archived = false
+        verdict.symbol = "ABC:TSX"
+        verdict.stanceDay = "2026-06-01"
+        func item(_ id: String, _ text: String, _ day: String) -> ResearchMonitorItem {
+            var row = verdict.monitoring[0]
+            row.id = id
+            row.latest = text
+            row.reading = .within
+            row.readingAsOf = day
+            row.sourceReading = ResearchSourceReading(latest: "Q3 2026", reading: .within, day: "2026-10-23")
+            return row
+        }
+        let rows = [item("a", "Q3 2026", "2026-10-22"), item("b", "2026 Q3", "2026-10-23"),
+                    item("c", "Q2 2026", "2026-07-25"), item("d", "Q3", "2026-10-24")]
+        verdict.monitoring = rows
+        var report = EarningsEvent(symbol: verdict.symbol, day: "2026-10-22", researchID: verdict.id, updatedAt: .now)
+        report.fiscalPeriod = "Q3 2026"
+        report.epsActual = 0
+        let context = CompanyContext(verdicts: [verdict], events: [report], today: today)
+        let current = try #require(context.monitoring(for: report, today: today))
+        #expect(current.rows.map(\.coverage) == [.matched, .matched, .predates, .unverified])
+        #expect(current.rows.allSatisfy { $0.sourceCoverage == .matched })
+        #expect(current.unmatchedPersonal.map(\.id) == ["c", "d"])
+        report.day = "2026-07-22"
+        report.fiscalPeriod = "Q2 2026"
+        let older = try #require(context.monitoring(for: report, today: today))
+        #expect(older.rows[2].coverage == .matched)
+        #expect(older.unmatchedPersonal.map(\.id) == ["a", "b", "d"])
+        report.epsActual = nil
+        let pending = try #require(context.monitoring(for: report, today: today))
+        #expect(pending.rows.allSatisfy { $0.coverage == nil })
+        #expect(pending.unmatchedPersonal.isEmpty)
+        report.symbol = "ABC"
+        #expect(context.monitoring(for: report, today: today) == nil)
+    }
+
     @Test func datesBelongToEachReading() {
         #expect(assess("Q1 FY27", asOf: "2026-10-21") == .predates)
         for date: String? in [nil, "2026-10", "2026-10-32", "2026-11-02"] {

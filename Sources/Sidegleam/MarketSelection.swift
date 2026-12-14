@@ -50,6 +50,29 @@ struct MarketSelection: Equatable {
     mutating func show(_ group: Group) { indicator = nil; self.group = group }
     private(set) var marketJump: UUID?
 
+    static func canReveal(_ verdict: ResearchVerdict, positions: [Position]) -> Bool {
+        !verdict.sample && positions.contains { $0.symbol == verdict.symbol }
+    }
+
+    mutating func revealResearch(_ verdict: ResearchVerdict, positions: [Position]) -> Bool {
+        guard Self.canReveal(verdict, positions: positions) else { return false }
+        return jump(to: verdict.symbol)
+    }
+
+    /// An earnings entry (report or standalone call) can open its chart only through `EarningsEvent.companyTarget`
+    /// (non-sample, canonical code) when that exact code is in the watchlist, zero shares included. `DEMO.A` and
+    /// `DEMO.A:TSX` never stand in for each other.
+    static func canReveal(_ event: EarningsEvent, symbols: [String]) -> Bool {
+        guard let symbol = event.companyTarget else { return false }
+        return symbols.contains(symbol)
+    }
+
+    /// Pass the latest `positions` at the moment of the click; a removed listing leaves the selection untouched.
+    mutating func revealEarnings(_ event: EarningsEvent, positions: [Position]) -> Bool {
+        guard Self.canReveal(event, symbols: positions.map(\.symbol)), let symbol = event.companyTarget else { return false }
+        return jump(to: symbol)
+    }
+
     /// A news company code (`NewsCompany.symbols`: original titles only, never summaries or model labels) opens its chart
     /// only when that exact canonical code is in the watchlist, zero shares included. `ABC` and `ABC:TSX` never stand in
     /// for each other.
