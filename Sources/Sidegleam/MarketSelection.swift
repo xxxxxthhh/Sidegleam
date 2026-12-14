@@ -50,6 +50,25 @@ struct MarketSelection: Equatable {
     mutating func show(_ group: Group) { indicator = nil; self.group = group }
     private(set) var marketJump: UUID?
 
+    /// A news company code (`NewsCompany.symbols`: original titles only, never summaries or model labels) opens its chart
+    /// only when that exact canonical code is in the watchlist, zero shares included. `ABC` and `ABC:TSX` never stand in
+    /// for each other.
+    static func canReveal(news symbol: String, positions: [Position]) -> Bool {
+        EarningsCodec.cleanSymbol(symbol) == symbol && positions.contains { $0.symbol == symbol }
+    }
+
+    /// Pass the latest `positions` at the moment of the click; a removed listing leaves the selection untouched.
+    mutating func revealNews(_ symbol: String, positions: [Position]) -> Bool {
+        guard Self.canReveal(news: symbol, positions: positions) else { return false }
+        return jump(to: symbol)
+    }
+
+    private mutating func jump(to symbol: String) -> Bool {
+        reveal(symbol)
+        marketJump = UUID()
+        return true
+    }
+
     mutating func reveal(_ symbol: String) {
         showAll = true
         current = nil
