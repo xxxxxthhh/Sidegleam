@@ -215,8 +215,8 @@ private struct ProviderSeries: Decodable {
 }
 
 /// Scheduled equity hours for the supported North American calendars.
-private struct MarketCalendar {
-    private enum Exchange { case newYork, toronto }
+struct MarketCalendar {
+    enum Exchange: Hashable { case newYork, toronto }
 
     struct Hours {
         let open: Date
@@ -226,10 +226,10 @@ private struct MarketCalendar {
     }
 
     let calendar: Calendar
-    private let exchange: Exchange
+    let exchange: Exchange
 
     init?(_ history: QuoteHistory) {
-        guard let timezone = TimeZone(identifier: history.timezone) else { return nil }
+        guard !history.isPair, let timezone = TimeZone(identifier: history.timezone) else { return nil }
         switch timezone.identifier {
         case "America/Toronto", "Canada/Eastern": exchange = .toronto
         case "America/New_York", "US/Eastern":
@@ -237,6 +237,11 @@ private struct MarketCalendar {
         default: return nil
         }
         calendar = exchangeCalendar(timezone)
+    }
+
+    func previousTradingDay(beforeMarketDay day: String) -> String? {
+        guard let date = calendar.dateFromMarketDay(day) else { return nil }
+        return previousTradingDay(before: date)
     }
 
     func previousTradingDay(before date: Date) -> String? {
@@ -248,6 +253,11 @@ private struct MarketCalendar {
             }
         }
         return nil
+    }
+
+    func close(onMarketDay day: String) -> Date? {
+        guard let date = calendar.dateFromMarketDay(day) else { return nil }
+        return hours(on: date)?.close
     }
 
     func hours(on date: Date) -> Hours? {

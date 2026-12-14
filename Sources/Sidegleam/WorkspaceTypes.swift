@@ -19,6 +19,21 @@ struct QuoteHistory: Codable, Sendable {
     let timezone: String
     let bars: [DailyPrice]
     let fetchedAt: Date
+    var instrumentType: String? = nil
+
+    static func indexType(_ type: String?) -> Bool {
+        ["index", "stock index", "equity index"].contains(type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+    }
+
+    var isIndex: Bool { symbol.hasPrefix("^") || Self.indexType(instrumentType) }
+    func displayUnit(chinese: Bool) -> String { isIndex ? (chinese ? "点" : "pts") : currency }
+    var chartCurrency: String { isIndex ? "" : currency }
+
+    var supportsExtended: Bool {
+        guard !isPair, !isIndex, !symbol.hasSuffix(":TSX"), currency == "USD" else { return false }
+        guard let instrumentType else { return true }
+        return ["common stock", "etf", "american depositary receipt", "adr", "stock", "equity"].contains(instrumentType.lowercased())
+    }
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
