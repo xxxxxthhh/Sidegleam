@@ -100,4 +100,10 @@ final class WorkspaceTests: XCTestCase {
         _ = try news.addSource("https://example.invalid/news")
         XCTAssertEqual(try Data(contentsOf: file), data)
     }
+
+    func testAppearanceShortcutFollowsSystemLightDarkThenSystem() {
+        XCTAssertEqual(AppearanceCycle.next(after: nil), .light)
+        XCTAssertEqual(AppearanceCycle.next(after: .light), .dark)
+        XCTAssertNil(AppearanceCycle.next(after: .dark))
+    }
 }

@@ -71,5 +71,34 @@ struct SidegleamApp: App {
         }
         .defaultSize(width: 1350, height: 830)
         .windowResizability(.contentMinSize)
+        .commands {
+            AppearanceCommands()
+        }
+    }
+}
+
+/// View > Appearance: edits whichever page is showing (demo or personal) through its own binding, in its language.
+struct AppearanceCommands: Commands {
+    @FocusedValue(\.appearanceControl) private var control
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            let chinese = control?.chinese ?? (Locale.preferredLanguages.first?.hasPrefix("zh") == true)
+            Menu(chinese ? "外观" : "Appearance") {
+                Picker(chinese ? "外观" : "Appearance", selection: control?.scheme ?? .constant(nil)) {
+                    Text(chinese ? "跟随系统" : "System").tag(nil as ColorScheme?)
+                    Text(chinese ? "浅色" : "Light").tag(Optional(ColorScheme.light))
+                    Text(chinese ? "深色" : "Dark").tag(Optional(ColorScheme.dark))
+                }
+                .pickerStyle(.inline).labelsHidden()
+                Divider()
+                Button(chinese ? "切换到下一种外观" : "Next Appearance") {
+                    guard let control else { return }
+                    control.scheme.wrappedValue = AppearanceCycle.next(after: control.scheme.wrappedValue)
+                }
+                .keyboardShortcut("t")
+            }
+            .disabled(control == nil)
+        }
     }
 }

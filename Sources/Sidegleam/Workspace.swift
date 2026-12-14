@@ -1,6 +1,27 @@
 import AppKit
 import SwiftUI
 
+/// What the View > Appearance menu edits: the visible page's own scheme binding and its language.
+struct AppearanceControl {
+    let scheme: Binding<ColorScheme?>
+    let chinese: Bool
+}
+
+extension FocusedValues {
+    @Entry var appearanceControl: AppearanceControl?
+}
+
+/// ⌘T follows DeskBoard's fixed order: System → Light → Dark → System.
+enum AppearanceCycle {
+    static func next(after scheme: ColorScheme?) -> ColorScheme? {
+        switch scheme {
+        case nil: .light
+        case .light?: .dark
+        default: nil
+        }
+    }
+}
+
 struct WorkspaceRoot: View {
     @State private var personal = false
     @State private var chinese: Bool
@@ -15,6 +36,7 @@ struct WorkspaceRoot: View {
             }
             .preferredColorScheme(scheme)
             .environment(\.locale, Locale(identifier: chinese ? "zh-Hans" : "en_US"))
+            .focusedSceneValue(\.appearanceControl, AppearanceControl(scheme: $scheme, chinese: chinese))
         } else {
             Dashboard(chinese: chinese, scheme: scheme) { language, appearance in
                 chinese = language

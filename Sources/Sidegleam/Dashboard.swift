@@ -74,6 +74,7 @@ struct Dashboard: View {
         .tint(accent)
         .environment(\.colorScheme, dark ? .dark : .light)
         .environment(\.locale, Locale(identifier: chinese ? "zh-Hans" : "en_US"))
+        .focusedSceneValue(\.appearanceControl, AppearanceControl(scheme: $scheme, chinese: chinese))
     }
 
     private var header: some View {
