@@ -26,6 +26,22 @@ struct IntradayTests {
         return Data(#"{"status":"ok","meta":{"symbol":"AAPL","currency":"USD"},"values":[\#(content)]}"#.utf8)
     }
 
+    @Test func inspectionMovesOnlyBetweenObservedPointsAndStaysInsidePlot() {
+        let start = instant("2026-12-11T03:58:00Z")
+        let points = [0, 60, 3720].map { MinutePoint(time: start + Double($0), price: 100, run: $0 > 60 ? 1 : 0) }
+        #expect(MinuteInspection.step([], from: nil, forward: true) == nil)
+        #expect(MinuteInspection.step(points, from: nil, forward: false) == start + 3720)
+        #expect(MinuteInspection.step(points, from: nil, forward: true) == start)
+        #expect(MinuteInspection.step(points, from: start, forward: false) == start)
+        #expect(MinuteInspection.step(points, from: start + 60, forward: true) == start + 3720)
+        #expect(MinuteInspection.step(points, from: start + 1800, forward: false) == start + 60)
+        #expect(MinuteInspection.step(points, from: start + 3720, forward: true) == start + 3720)
+        let plot = CGRect(x: 28, y: 0, width: 500, height: 180)
+        #expect(MinuteInspection.leading(at: 28, in: plot, width: 184) == 40)
+        #expect(MinuteInspection.leading(at: 528, in: plot, width: 184) == 332)
+        #expect(MinuteInspection.leading(at: 270, in: plot, width: 500) == 28)
+    }
+
     @Test func minutesDoNotBridgeGapsOrEarlierSegments() throws {
         let now = instant("2026-12-11T21:05:00Z")
         let data = sequence([("21:05","104"), ("21:04","103"), ("21:03","nan"), ("21:01","101"), ("21:00","100"), ("20:59","97")])

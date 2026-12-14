@@ -5,7 +5,13 @@ struct Position: Codable, Identifiable, Hashable, Sendable {
     var symbol: String
     var shares: Double
     var cost: Double?
+    var since: String? = nil
     var id: String { symbol }
+
+    static func validStart(_ day: String) -> Bool {
+        guard let ordinal = DayStamp.ordinal(day), day >= "0001-01-01" else { return false }
+        return DayStamp.string(ordinal: ordinal) == day
+    }
 }
 
 struct DailyPrice: Codable, Hashable, Sendable {

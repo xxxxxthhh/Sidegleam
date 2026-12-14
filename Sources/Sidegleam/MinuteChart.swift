@@ -9,6 +9,29 @@ enum MinuteClock {
     }
 }
 
+enum MinuteInspection {
+    static func leading(at x: CGFloat, in plot: CGRect, width: CGFloat) -> CGFloat {
+        let target = x + 12 + width <= plot.maxX ? x + 12 : x - 12 - width
+        return max(plot.minX, min(target, plot.maxX - width))
+    }
+
+    static func step(_ points: [MinutePoint], from date: Date?, forward: Bool) -> Date? {
+        guard let date else { return forward ? points.first?.time : points.last?.time }
+        if forward { return points.first(where: { $0.time > date })?.time ?? points.last?.time }
+        return points.last(where: { $0.time < date })?.time ?? points.first?.time
+    }
+
+    /// Change of one minute price against this chart's own base, in the Markets detail's readout unit and precision.
+    /// Without a readout (company drawer) it stays a percentage; the drawer's chart format only sets price precision.
+    static func change(_ price: Double, base: Double, readout: IndicatorReadout?) -> String {
+        readout?.change(price: price, base: base) ?? IndicatorUnit.percent.text(delta(price, base: base, readout: nil))
+    }
+
+    static func delta(_ price: Double, base: Double, readout: IndicatorReadout?) -> Double? {
+        (readout?.unit ?? .percent).delta(price: price, base: base)
+    }
+}
+
 extension IntradayQuote {
     var dataGapCount: Int { max(0, (minutes.last?.run ?? 0) - (lunchBreak == nil ? 0 : 1)) }
 
