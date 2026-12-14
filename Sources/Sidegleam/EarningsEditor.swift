@@ -259,6 +259,30 @@ struct EarningsEditor: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView { form.padding(22) }
+            Divider()
+            footer.padding(.horizontal, 22).padding(.vertical, 14)
+        }
+        .frame(width: 600, height: 680)
+        .onChange(of: draft) { issue = nil }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let issue {
+                Label(issue.message(chinese: chinese), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12)).foregroundStyle(palette.negative).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button(tr("Cancel", "取消"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+                Button(tr("Save", "保存"), action: save).keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(draft.originalID == nil ? tr("Add earnings entry", "添加财报条目") : tr("Edit earnings entry", "编辑财报条目"))
                 .font(.system(size: 17, weight: .semibold))
@@ -277,34 +301,58 @@ struct EarningsEditor: View {
                     Text(tr("Timing", "发布时段")).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     Picker("", selection: $draft.session) {
                         ForEach(EarningsSession.allCases, id: \.self) { Text($0.label(chinese: chinese)).tag($0) }
-                    }.labelsHidden().frame(width: 170)
+                    }.labelsHidden().frame(width: 150)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tr("Release date status", "发布日期状态")).font(.caption).foregroundStyle(.secondary)
+                    Picker(tr("Release date status", "发布日期状态"), selection: $draft.dateStatus) {
+                        ForEach(EarningsCertainty.allCases, id: \.self) { Text($0.label(chinese)).tag($0) }
+                    }.labelsHidden().frame(width: 162)
                 }
                 Spacer()
+            }
+            DisclosureGroup(tr("Schedule, call and actual publication (optional)", "计划发布、电话会议与实际公布时间（可选）")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(tr("Use the report date above for the release. Specify each time zone separately. Clear the whole row to remove a time.", "发布时刻使用上方财报日期。请分别填写时区，清空整行即可移除该时刻。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        field(tr("Release", "发布时间"), $draft.releaseClock, prompt: "16:05").frame(width: 105)
+                        field(tr("Exchange zone", "交易所时区"), $draft.releaseZone, prompt: "America/New_York")
+                    }
+                    HStack {
+                        field(tr("Call date", "会议日期"), $draft.callDay, prompt: "YYYY-MM-DD").frame(width: 128)
+                        field(tr("Call time", "会议时间"), $draft.callClock, prompt: "17:00").frame(width: 90)
+                        field(tr("Call zone", "会议时区"), $draft.callZone, prompt: "America/New_York")
+                    }
+                    Picker(tr("Call status", "会议状态"), selection: $draft.callStatus) {
+                        ForEach(EarningsCertainty.allCases.filter { $0 != .stale }, id: \.self) { Text($0.label(chinese)).tag($0) }
+                    }.fixedSize().disabled(draft.callDay.isEmpty || draft.callClock.isEmpty || draft.callZone.isEmpty)
+                    HStack {
+                        field(tr("Published on", "实际公布日期"), $draft.reportedDay, prompt: "YYYY-MM-DD").frame(width: 128)
+                        field(tr("At", "公布时刻"), $draft.reportedClock, prompt: "16:07").frame(width: 90)
+                        field(tr("Source zone", "公布时区"), $draft.reportedZone, prompt: "America/New_York")
+                    }
+                    Text(tr("Use the actual publication time for the 48-hour review. Leave blank if unknown.", "过去 48 小时复盘仅依据实际公布时刻。未知请留空。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(.top, 5)
             }
             Divider()
             HStack(alignment: .bottom, spacing: 12) {
                 field(tr("EPS estimate", "每股收益预期"), $draft.epsEstimate, prompt: "—")
                 field(tr("EPS actual", "每股收益实际"), $draft.epsActual, prompt: "—")
+                field(tr("EPS currency", "每股收益币种"), $draft.epsCurrency, prompt: draft.currency).frame(width: 96)
             }
             HStack(alignment: .bottom, spacing: 12) {
                 field(tr("Revenue estimate (millions)", "营收预期（百万）"), $draft.revenueEstimate, prompt: "—")
                 field(tr("Revenue actual (millions)", "营收实际（百万）"), $draft.revenueActual, prompt: "—")
+                field(tr("Revenue currency", "营收币种"), $draft.revenueCurrency, prompt: draft.currency).frame(width: 96)
             }
-            Text(tr("Leave a field empty when the value is unknown. Changing an estimate keeps the previous one in the revision history.",
-                    "数值未知时请留空。修改预期后，原预期会保留在修订记录中。"))
+            Text(tr("Leave a field empty when the value is unknown. Changing an estimate keeps the previous one in the revision history. Leave a metric currency empty to use the entry currency; values are never converted.",
+                    "数值未知时请留空。修改预期后，原预期会保留在修订记录中。指标币种留空表示使用条目货币；数值不做换算。"))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let issue {
-                Label(issue.message(chinese: chinese), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12)).foregroundStyle(palette.negative).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button(tr("Cancel", "取消"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button(tr("Save", "保存"), action: save).keyboardShortcut(.defaultAction)
-            }
+            Divider()
+            EarningsConsensusEditorSection(chinese: chinese, draft: $draft)
         }
-        .padding(22)
-        .frame(width: 520)
-        .onChange(of: draft) { issue = nil }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
