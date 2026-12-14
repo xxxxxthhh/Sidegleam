@@ -136,3 +136,99 @@ struct IndicatorEditor: View {
         }.padding(24).frame(width: 460)
     }
 }
+
+struct IndicatorStrip: View {
+    let list: Watchlist
+    let chinese: Bool
+    let basis: MarketBasis
+    let metrics: [TreasuryMetric]
+    let yields: [TreasuryDay]
+    let openYield: (TreasuryMetric) -> Void
+    let active: String?
+    let previewTime: Date?
+    let select: (String) -> Void
+    @Environment(\.marketAppearance) private var appearance
+
+    enum Layout {
+        case stacked, row, sparkline
+        static func choose(_ width: CGFloat) -> Self { width >= 240 ? .sparkline : (width >= 190 ? .row : .stacked) }
+    }
+    var body: some View {
+        let symbols = list.indicators
+        TimelineView(.periodic(from: .now, by: 30)) { tick in
+            GeometryReader { area in
+                let width = max(144, (area.size.width + 8) / CGFloat(max(1, symbols.count + metrics.count)) - 8)
+                let layout = Layout.choose(width)
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(metrics) { metric in
+                            yieldChip(metric, now: previewTime ?? tick.date).frame(width: width)
+                        }
+                        ForEach(symbols, id: \.self) { symbol in
+                            chip(symbol, layout: layout, now: previewTime ?? tick.date).frame(width: width)
+                        }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+        }.frame(height: 42)
+    }
+    private func yieldChip(_ metric: TreasuryMetric, now: Date) -> some View {
+        let today = TreasuryRates.easternDay(now)
+        let base = TreasuryRates.reference(yields, basis: basis, today: today)
+        let delta = yields.last.flatMap { metric.change($0, since: base) }
+        let caption = basis == .year ? (chinese ? "年内" : "YTD") : (chinese ? "日" : "Day")
+        return Button { openYield(metric) } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 5) {
+                    Text((chinese ? "美债 " : "US ") + metric.label(chinese)).bold()
+                    Text(yields.last.map(metric.text) ?? "—")
+                }
+                if let row = yields.last {
+                    HStack(spacing: 6) {
+                        Text(row.day).foregroundStyle(.secondary)
+                        Text(caption + " " + (delta.map { String(format: "%+d bp", $0) } ?? "—"))
+                            .foregroundStyle(appearance.signed(delta.map(Double.init)))
+                    }.font(.caption)
+                } else { Text(chinese ? "点击手动刷新" : "Open to refresh").font(.caption).foregroundStyle(.secondary) }
+            }.font(.callout.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                .padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 40)
+                .background(.background, in: .rect(cornerRadius: 9)).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("US Treasury · " + (base?.day ?? "—"))
+    }
+    private func chip(_ symbol: String, layout: Layout, now: Date) -> some View {
+        let quote = list.quotes[symbol]
+        let mark = quote.flatMap { MarketMark($0, tick: list.ticks[symbol], now: now, chinese: chinese) }
+        let unit = list.indicatorUnits[symbol] ?? .percent
+        let value = mark.flatMap { unit.delta(price: $0.price, base: $0.base(basis)) }
+        let color = mark?.stale == true ? Color.secondary : appearance.signed(value)
+        let format = list.indicatorFormats[symbol]
+        let price = mark.map { format?.priceText($0.price) ?? $0.price.formatted(.number.precision(.significantDigits(1...6))) } ?? "—"
+        let waiting = mark?.waitingLabel(basis)
+        let full = waiting ?? unit.text(value, decimals: format?.decimals ?? 2)
+        let delta = layout == .stacked && basis == .year && waiting == nil
+            ? unit.text(value, decimals: format?.decimals ?? 2, compactYear: true) : full
+        let content = layout == .stacked ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 6))
+        return Button { select(symbol) } label: {
+            content {
+                HStack(spacing: 3) {
+                    Text(format?.name ?? symbol).bold().truncationMode(.tail)
+                    if format?.name != nil && layout == .sparkline { Text(symbol).font(.caption).foregroundStyle(.secondary) }
+                    if mark?.stale == true { Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange) }
+                }
+                HStack(spacing: 5) {
+                    Text(price)
+                    Text(delta).foregroundStyle(color)
+                }
+                if layout == .sparkline, case .line(let points) = mark?.detail(basis) {
+                    RegularMinuteLine(points: points, color: appearance.look == .minimal ? .primary : color)
+                        .frame(width: 40, height: 14)
+                        .accessibilityLabel(chinese ? "正盘分时走势" : "Regular minute chart")
+                }
+            }.font(.callout.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 40)
+                .background(.background, in: .rect(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(active == symbol ? Color.accentColor : .clear, lineWidth: 2))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help([format?.name, symbol, price, mark?.unit, full, mark?.day, mark?.timing].compactMap { $0 }.joined(separator: "  "))
+    }
+}

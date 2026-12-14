@@ -223,6 +223,21 @@ import Testing
         #expect(stock.boardPrice(0.0000123, format: nil) == "0.0000123")
     }
 
+    @Test func unitsAndWidths() {
+        #expect(IndicatorUnit.basisPoints.delta(price: 4.35, base: 4.2) == 15)
+        #expect(IndicatorUnit.basisPoints.delta(price: 4.09, base: 4.2) == -11)
+        #expect(IndicatorUnit.points.delta(price: 5012, base: 5000) == 12)
+        #expect(IndicatorUnit.percent.delta(price: 125, base: 100) == 25)
+        for unit in IndicatorUnit.allCases {
+            #expect(unit.delta(price: 4, base: nil) == nil)
+            #expect(unit.delta(price: .infinity, base: 3) == nil)
+            #expect(unit.text(nil) == "—")
+        }
+        #expect(IndicatorStrip.Layout.choose(189) == .stacked)
+        #expect(IndicatorStrip.Layout.choose(190) == .row)
+        #expect(IndicatorStrip.Layout.choose(240) == .sparkline)
+    }
+
     @Test func importedIndicatorsKeepOnlyConfirmedNewSymbols() throws {
         let input = #"{"macros":[{"symbol":"JPY=X"},{"symbol":"GC=F"},{"symbol":"ABC"},{"symbol":"XYZ"}]}"#
         var review = try PositionImport(Data(input.utf8))
