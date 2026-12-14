@@ -6,6 +6,20 @@ Sidegleam selectively re-implements behaviour from a private predecessor (called
 
 The decision behind these rules is in [0001-first-light](decisions/0001-first-light.md).
 
+## Unreleased verification addendum
+
+PositionImportTests covers the [explicit local preview](Markets.md) of mixed holdings, indices, crypto and macro lists. Legacy commands and credentials are excluded.
+
+The following supersedes the 1.0 summary for the development tree. See [the comparison ledger](PARITY.md) for gaps. The legacy case inventory below remains historical.
+
+| Risk | Behavioral coverage |
+| --- | --- |
+| R1 | NewsRankingTests rejects invalid and missing story IDs, checks journal replay, and recovers displaced stories after restart. |
+| R2 | NewsTests rejects non-feed documents and keeps the last good snapshot. |
+| R3 | PriceAlertsBreakoutTests exercises stale, failed and partial input followed by a single alert after recovery. |
+| R4 | CompanyContextTests checks that a corrupt research file cannot mask earnings or be moved by a cross-feature read. |
+| R5 | BriefingStoreTests checks weekend preview, restart, Monday replacement and automatic deduplication. |
+
 ## 1.0 verification addendum
 
 This addendum supersedes the original planning dispositions below for the listed features. The table remains a historical inventory of the legacy suites. No claim of one-to-one parity is intended.
@@ -66,7 +80,7 @@ Vocabulary: **Port** = re-implement the behaviour and its expectations against S
 | EarningsPeersTests.swift | Peer window and member moves | Defer | |
 | EarningsReactionTests.swift | Reaction window by release timing | Defer | |
 | EarningsResultsTests.swift | Result parsing, per-metric currency, polling schedule | Defer | Provider payload shape. Needs provider opt-in first. |
-| EarningsRevisionTests.swift | Estimate trend, cache compatibility | Defer | Legacy cache-format cases: Drop. |
+| EarningsRevisionTests.swift | Estimate trend, cache compatibility | Partial | EarningsConsensusTests covers supplied trends and dated local snapshots. Legacy caches remain excluded. |
 | EarningsTests.swift | Release time placement across time zones and DST | Defer | Pure logic, good early port once earnings is scheduled. |
 | EarningsTimelineViewTests.swift | Agenda widths, dense band rendering | Defer | |
 | ExtendedQuoteTests.swift | Extended-hours quote decoding and guards | Defer | Provider payload shape. |
