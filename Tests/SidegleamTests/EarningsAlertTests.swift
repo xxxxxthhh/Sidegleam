@@ -123,6 +123,27 @@ import Testing
         #expect(alerts.log.first?.scheduleKind == .release)
     }
 
+    @Test func reportedCallSurvivesScheduleReloadAndDoesNotReplayResult() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var row = event
+        row.day = "2026-03-07"
+        row.epsActual = 0
+        row.callTime = EarningsMoment(day: "2026-03-09", time: "12:00", zone: "UTC")
+        try EarningsCodec.encode([row], now: now).write(to: file)
+        let alerts = PriceAlertStore(persistence: .memory, notifier: .none, calendar: .current)
+        alerts.setEarningsAlerts(true)
+        alerts.loadEarningsSchedule(file: file)
+        alerts.checkEarnings(positions: positions, quotes: [:], now: now - 1)
+        alerts.checkEarnings(positions: [], quotes: [:], now: now)
+        #expect(alerts.state.earnings.log.isEmpty)
+        alerts.checkEarnings(positions: positions, quotes: [:], now: now)
+        alerts.checkEarnings(positions: positions, quotes: [:], now: now + 1)
+        #expect(alerts.state.earnings.log.map(\.scheduleKind) == [.call])
+        #expect(alerts.delivery == nil)
+        #expect(EarningsAlerts.schedule(row, quote: nil, now: now + 86400) == nil)
+    }
+
     @Test func actualClockOverridesRecentCalendarDatesAndWriteTime() throws {
         var row = event
         row.day = "2026-03-08"
@@ -289,6 +310,38 @@ import Testing
         #expect(alerts.log.count == 2)
     }
 
+    @Test func reloadChecksPublicationOnceAcrossPauseClearAndRestart() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "earnings.json")
+        var row = event
+        row.reportedTime = EarningsMoment(day: "2026-03-08", time: "11:00", zone: "UTC")
+        row.epsActual = 0
+        try EarningsCodec.encode([row], now: now).write(to: file)
+        func open() -> PriceAlertStore {
+            let store = PriceAlertStore(persistence: .file(dir.appending(path: "alerts.json")), notifier: .none, calendar: .current)
+            store.setEarningsAlerts(true)
+            store.loadEarningsSchedule(file: file)
+            return store
+        }
+        var store = open()
+        store.setPaused(true)
+        store.checkEarnings(positions: positions, quotes: [:], now: now)
+        store.setPaused(false)
+        store.checkEarnings(positions: [], quotes: [:], now: now)
+        #expect(!store.hasUnread)
+        store.checkEarnings(positions: positions, quotes: [:], now: now)
+        #expect(store.hasUnread)
+        #expect(store.delivery == nil)
+        store = open()
+        #expect(store.state.earnings.log.first?.publishedAt == now - 3600)
+        store.clearLog()
+        store = open()
+        store.checkEarnings(positions: positions, quotes: [:], now: now + 1)
+        #expect(store.state.earnings.log.isEmpty)
+    }
+
     @Test func noGuessedTimesOrOldImports() {
         var alerts = EarningsAlerts(enabled: true)
         var row = event
@@ -311,5 +364,55 @@ import Testing
         alerts.evaluate([row], newlyReported: [row.id], watched: ["ABC"], quotes: quotes, now: now)
         #expect(alerts.log.count == 1)
         #expect(alerts.log.first?.estimate == nil)
+    }
+
+    @Test func onlySuccessfulNewResultsTriggerAndRestartDoesNotReplay() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "earnings.json")
+        func open() -> PriceAlertStore {
+            PriceAlertStore(persistence: .file(dir.appending(path: "alerts.json")), notifier: .none, calendar: .current)
+        }
+        var alerts = open()
+        alerts.setEarningsAlerts(true)
+        var receipts: [Set<String>] = []
+        func calendar(_ url: URL) -> EarningsStore {
+            EarningsStore(fileURL: url) { rows, ids in
+                receipts.append(ids)
+                alerts.checkEarnings(saved: rows, newlyReported: ids, positions: positions, quotes: quotes, now: now)
+            }
+        }
+        var row = event
+        row.day = "2026-03-08"
+        row.revenueActual = 0
+        let blocked = calendar(file.appending(path: "child"))
+        try Data("bad".utf8).write(to: file)
+        _ = blocked.save(edited: row, replacing: nil, now: now)
+        #expect(blocked.storageFailed)
+        #expect(receipts.isEmpty)
+        alerts.loadEarningsSchedule(file: file)
+        #expect(try Data(contentsOf: file) == Data("bad".utf8))
+        try EarningsCodec.encode([], now: now).write(to: file)
+        let store = calendar(file)
+        store.load()
+        #expect(store.save(edited: row, replacing: nil, now: now))
+        #expect(receipts == [[row.id]])
+        #expect(alerts.hasUnread)
+        #expect(alerts.delivery == nil)
+        alerts.clearLog()
+        alerts = open()
+        alerts.loadIfNeeded()
+        let reopened = calendar(file)
+        reopened.load()
+        row.epsActual = 3
+        #expect(reopened.save(edited: row, replacing: row.id, now: now))
+        #expect(receipts.last?.isEmpty == true)
+        let originalID = row.id
+        row.day = "2026-03-07"
+        #expect(reopened.save(edited: row, replacing: originalID, now: now))
+        #expect(receipts.last?.isEmpty == true)
+        #expect(alerts.state.earnings.log.isEmpty)
+        #expect(alerts.state.earnings.seen.count == 1)
     }
 }

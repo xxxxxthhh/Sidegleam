@@ -2,6 +2,54 @@ import SwiftUI
 
 /// Personal workspace price alerts. Mounted only after the user switches to Personal.
 struct AlertsView: View {
+
+    enum HistoryCategory: CaseIterable {
+        case all, price, news, earnings, research, feed
+
+        func label(_ chinese: Bool) -> String {
+            switch self {
+            case .all: chinese ? "全部类别" : "All types"
+            case .price: chinese ? "价格" : "Prices"
+            case .news: chinese ? "重要新闻" : "News"
+            case .earnings: chinese ? "财报" : "Earnings"
+            case .research: chinese ? "研究立场" : "Research"
+            case .feed: chinese ? "订阅故障" : "Feed failures"
+            }
+        }
+    }
+
+    enum Entry: Identifiable {
+        var category: HistoryCategory {
+            switch self {
+            case .price: .price
+            case .news: .news
+            case .research: .research
+            case .feed: .feed
+            case .earnings: .earnings
+            }
+        }
+
+        /// Filters type, date and unread state before the 100-row cap, so hidden older rows never crowd out matches.
+        static func visible(_ records: [Entry], category: HistoryCategory, allDates: Bool, now: Date, unreadOnly: Bool = false) -> [Entry] {
+            let cutoff = now.addingTimeInterval(-7 * 86400)
+            let matches = records.filter {
+                (category == .all || $0.category == category) && (allDates || ($0.time > cutoff && $0.time <= now)) && (!unreadOnly || $0.unread)
+            }
+                .sorted { $0.time == $1.time ? $0.id < $1.id : $0.time > $1.time }
+            return allDates ? matches : Array(matches.prefix(100))
+        }
+        case price(AlertEvent), research(StanceChange), feed(FeedWarning), news(NewsAlert), earnings(EarningsAlert)
+        var id: String {
+            switch self { case .price(let e): "price:" + e.id; case .research(let e): "research:" + e.id; case .feed(let e): "feed:" + e.id; case .news(let e): "news:" + e.id; case .earnings(let e): "earnings:" + e.id }
+        }
+        var time: Date {
+            switch self { case .price(let e): e.firedAt; case .research(let e): e.time; case .feed(let e): e.time; case .news(let e): e.time; case .earnings(let e): e.time }
+        }
+        /// Price events store read as nil; the other four types use false.
+        var unread: Bool {
+            switch self { case .price(let e): e.unread == true; case .research(let e): e.unread; case .feed(let e): e.unread; case .news(let e): e.unread; case .earnings(let e): e.unread }
+        }
+    }
     let chinese: Bool
     let positions: [Position]
     let quotes: [String: QuoteHistory]

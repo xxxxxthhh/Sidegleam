@@ -132,6 +132,58 @@ final class Watchlist {
         settleAttempt = [:]
     }
 
+    enum RangeRefresh: Equatable {
+        case restored, remaining(IntradayAlertCoverage.Issue), changed, wait(Date), failed
+
+        func label(_ zh: Bool) -> String {
+            switch self {
+            case .restored: zh ? "已补齐并重新检查" : "History restored and checked"
+            case .remaining(let issue): issue.label(zh)
+            case .changed: zh ? "请核对最新检查结果和行情设置" : "Check current coverage and market settings"
+            case .wait(let date): (zh ? "请稍后重试 · " : "Retry after ") + date.formatted(date: .omitted, time: .standard)
+            case .failed: zh ? "日线刷新失败，请检查行情页" : "Refresh failed. Check Markets."
+            }
+        }
+    }
+
+    func refreshAlertRange(_ symbol: String, issue: IntradayAlertCoverage.Issue, alerts: PriceAlertStore,
+                           onAttempt: (Date) -> Bool = { _ in true }, allowed: () -> Bool) async -> RangeRefresh {
+        let now = clock()
+        guard allowed(), !Task.isCancelled, !isRefreshing, !damaged, options.regular,
+              alerts.state.trackExtremes, !alerts.state.paused, !alerts.archiveLocked,
+              issue.canRefresh, alerts.intradayCoverage?.rangeSkipped[symbol] == issue,
+              AlertEvaluator.watchedSymbols(positions, includeWatchOnly: alerts.state.includeWatchOnly).contains(symbol),
+              let history = quotes[symbol], history.symbol == symbol, let tick = ticks[symbol],
+              tick.phase == .regular, tick.declaredDelay == 0, tick.valid(for: history, at: now),
+              let receipt = lastTickReceipt[symbol], tick.timestamp <= receipt, receipt <= now,
+              now.timeIntervalSince(tick.timestamp) <= 600 else { return .changed }
+        var dates: [AlertEvaluator.RangeCalendar: [String]] = [:]
+        guard case .failure(let currentIssue) = AlertEvaluator.intradayRange(history, tick: tick, now: now, dates: &dates),
+              currentIssue == issue else { return .changed }
+        let deadline = max(history.fetchedAt + 60, dailyRetryAfter(symbol, at: now) ?? .distantPast)
+        guard now >= deadline else { return .wait(deadline) }
+        guard onAttempt(now) else { return .changed }
+        let result = await refreshDaily(symbol, authorized: true)
+        guard allowed(), !Task.isCancelled, alerts.state.trackExtremes, !alerts.state.paused,
+              !alerts.archiveLocked, options.regular else { return .changed }
+        let finished = clock()
+        guard result == .saved else {
+            if let deadline = dailyRetryAfter(symbol, at: finished) { return .wait(deadline) }
+            return .failed
+        }
+        checkIntradayAlerts(alerts, at: finished)
+        guard let coverage = alerts.intradayCoverage, coverage.checkedAt == finished,
+              AlertEvaluator.watchedSymbols(positions, includeWatchOnly: alerts.state.includeWatchOnly).contains(symbol) else { return .changed }
+        if let reason = coverage.skipped[symbol] ?? coverage.rangeSkipped[symbol] { return .remaining(reason) }
+        return .restored
+    }
+
+    func checkIntradayAlerts(_ alerts: PriceAlertStore, at now: Date) {
+        guard alerts.state.trackIntraday || alerts.state.trackExtremes else { return }
+        alerts.checkIntraday(positions: positions, quotes: quotes, ticks: ticks, receipts: lastTickReceipt,
+                             now: now, regularEnabled: options.regular)
+    }
+
     func activeTicks(at now: Date) -> [String: IntradayQuote] {
         ticks.filter { symbol, tick in quotes[symbol].map { tick.valid(for: $0, at: now) } ?? false }
     }

@@ -41,8 +41,156 @@ private func utcCalendar() -> Calendar {
 }
 
 final class PriceAlertsTests: XCTestCase {
+    @MainActor
+    func testFullWatchlistRefreshKeepsAlertScopeAndReadState() async throws {
+        let client = WebClient { request in
+            let url = try XCTUnwrap(request.url)
+            let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let symbol = try XCTUnwrap(fields?.first { $0.name == "symbol" }?.value)
+            let body = """
+            {"status":"ok","meta":{"symbol":"\(symbol)","currency":"USD","exchange_timezone":"America/New_York"},
+             "values":[{"datetime":"2026-12-11","close":"101"},{"datetime":"2026-12-10","close":"99"}]}
+            """
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let list = Watchlist(file: nil, client: client, clock: { now }, key: { "fixture" })
+        try list.replace([Position(symbol: "AAPL", shares: 1), Position(symbol: "MSFT", shares: 0)])
+        let store = PriceAlertStore(persistence: .memory, notifier: .none, calendar: utcCalendar())
+        for position in list.positions {
+            XCTAssertTrue(store.add(AlertRule(symbol: position.symbol, kind: .crossesAbove, threshold: 100)))
+        }
+        for pass in 1...3 {
+            var received = 0
+            await list.refresh(authorized: true, visible: []) { received += 1 }
+            XCTAssertEqual(received, 2)
+            store.evaluate(positions: list.positions, quotes: list.quotes, now: now)
+            XCTAssertEqual(store.log.map(\.symbol), ["AAPL"])
+            XCTAssertEqual(store.hasUnread, pass < 3)
+            if pass == 2 { store.markRead() }
+        }
+    }
+
     func testFixtureClockIsAfterNewYorkClose() {
         XCTAssertEqual(AlertEvaluator.dayLag("2026-12-11", now: now, timezone: "America/New_York"), 0)
+    }
+
+    @MainActor
+    func testLegacyPriceUnitBindsOnValidNonCrossingCloseAndSurvivesRestart() throws {
+        let box = MemoryBox()
+        let rule = AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 100)
+        var state = AlertState()
+        state.rules = [rule]
+        let data = try JSONEncoder().encode(state)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("priceCurrency"))
+        box.state = try JSONDecoder().decode(AlertState.self, from: data)
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [98, 99], fetchedAt: now - 200000, currency: "EUR")], now: now)
+        XCTAssertNil(store.rules.first?.priceCurrency)
+        store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [98, 99])], now: now)
+        XCTAssertEqual(box.state?.rules.first?.priceCurrency, "USD")
+        let reopened = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        reopened.evaluate(positions: held, quotes: ["AAPL": quote(closes: [99, 101], currency: "CAD")], now: now)
+        XCTAssertEqual(reopened.skipped[rule.id], .currencyChanged)
+        XCTAssertTrue(reopened.log.isEmpty && reopened.state.fired.isEmpty)
+        reopened.evaluate(positions: held, quotes: ["AAPL": quote(closes: [99, 101])], now: now)
+        XCTAssertEqual(reopened.log.map(\.currency), ["USD"])
+    }
+
+    @MainActor
+    func testHistoricalReceiptWinsOverNewCurrencyAndRelativeRulesStayIndependent() throws {
+        let box = MemoryBox()
+        let price = AlertRule(symbol: "AAPL", kind: .crossesBelow, threshold: 100)
+        let loss = AlertRule(symbol: "AAPL", kind: .dailyLoss, threshold: 1, priceCurrency: "CAD")
+        XCTAssertNil(loss.priceCurrency)
+        XCTAssertNil(AlertRule(symbol: "AAPL", kind: .yearLow, threshold: 0, priceCurrency: "CAD").priceCurrency)
+        var state = AlertState()
+        state.rules = [price, loss]
+        state.log = [AlertEvent(id: "old", ruleID: price.id, symbol: price.symbol, kind: price.kind, threshold: 100,
+                                previousClose: 101, close: 98, percent: -2.97, day: "2026-12-09", currency: "CAD",
+                                firedAt: now - 172800, quiet: false, notified: false)]
+        box.state = state
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [101, 98])], now: now)
+        XCTAssertEqual(store.skipped[price.id], .currencyChanged)
+        XCTAssertEqual(store.log.map(\.ruleID), [loss.id, price.id])
+        let reopened = try JSONDecoder().decode(AlertState.self, from: JSONEncoder().encode(store.state))
+        XCTAssertEqual(reopened.rules.first?.priceCurrency, "CAD")
+        XCTAssertNil(reopened.rules.last?.priceCurrency)
+    }
+
+    @MainActor
+    func testIntradayMovesFollowHoldingsAndDedupePerDirectionAcrossRestart() throws {
+        let box = MemoryBox()
+        let at = Date(timeIntervalSince1970: 1_797_262_200)
+        var store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        var positions = [Position(symbol: "AAPL", shares: -2), Position(symbol: "MSFT", shares: 0)]
+        func check(_ price: Double) {
+            var ticks: [String: IntradayQuote] = [:], histories: [String: QuoteHistory] = [:]
+            for p in positions {
+                histories[p.symbol] = quote(p.symbol, closes: [98, 100])
+                ticks[p.symbol] = IntradayQuote(symbol: p.symbol, currency: "USD", price: price, timestamp: at, phase: .regular, base: 100)
+            }
+            store.checkIntraday(positions: positions, quotes: histories, ticks: ticks, receipts: ticks.mapValues { $0.timestamp }, now: at)
+        }
+        check(105)
+        XCTAssertTrue(store.log.isEmpty)
+        store.setIntraday(enabled: true, threshold: 5)
+        store.setQuietHours(QuietHours(enabled: true, startMinute: 900, endMinute: 960))
+        check(104.99)
+        XCTAssertTrue(store.log.isEmpty)
+        check(105)
+        let first = try XCTUnwrap(store.log.first)
+        XCTAssertEqual(first.symbol, "AAPL")
+        XCTAssertTrue(first.quiet && first.tradeTime == at && store.hasUnread)
+        XCTAssertTrue(PriceAlertStore.body(first, chinese: false).contains("trade"))
+        let saved = try JSONDecoder().decode(AlertState.self, from: JSONEncoder().encode(store.state))
+        XCTAssertEqual(saved.log.first?.tradeTime, at)
+        box.state = saved
+        let reopened = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        store = reopened
+        check(106)
+        XCTAssertEqual(store.log.count, 1)
+        store.setIntraday(enabled: true, threshold: 4)
+        check(105)
+        check(96)
+        XCTAssertEqual(store.log.map(\.kind), [.dailyLoss, .dailyGain])
+        positions.append(Position(symbol: "NEW", shares: 1))
+        check(106)
+        XCTAssertEqual(store.log.first?.symbol, "NEW")
+        store.setIncludeWatchOnly(true)
+        check(106)
+        XCTAssertEqual(store.log.first?.symbol, "MSFT")
+        XCTAssertEqual(store.log.count, 4)
+        XCTAssertTrue(store.rules.isEmpty)
+    }
+
+    @MainActor
+    func testIntradayRefusesExpiredMismatchedAndExtendedTrades() throws {
+        let at = Date(timeIntervalSince1970: 1_797_262_200)
+        let store = PriceAlertStore(persistence: .memory, notifier: .none, calendar: utcCalendar())
+        let legacy = try JSONDecoder().decode(AlertState.self, from: Data(#"{"version":2}"#.utf8))
+        XCTAssertFalse(legacy.trackIntraday)
+        XCTAssertEqual(legacy.intradayThreshold, 5)
+        store.setIntraday(enabled: true, threshold: 31)
+        XCTAssertFalse(store.state.trackIntraday)
+        store.setIntraday(enabled: true, threshold: 5)
+        func check(_ age: Double, _ phase: TradingPhase = .regular, base: Double = 100, symbol: String = "AAPL", receipt: Double = 0) {
+            let tick = IntradayQuote(symbol: symbol, currency: "USD", price: 110, timestamp: at - age, phase: phase, base: base)
+            store.checkIntraday(positions: held, quotes: ["AAPL": quote(closes: [98, 100])], ticks: ["AAPL": tick],
+                                 receipts: ["AAPL": at + receipt], now: at)
+        }
+        check(601)
+        check(0, .preMarket)
+        check(0, base: 99)
+        check(0, symbol: "AAPL:TSX")
+        check(0, receipt: 1)
+        check(-1)
+        store.setPaused(true)
+        check(0)
+        XCTAssertTrue(store.log.isEmpty && store.state.fired.isEmpty)
+        store.setPaused(false)
+        check(600)
+        XCTAssertEqual(store.log.count, 1)
     }
 
     func testCrossingsRequireATrueCross() {
@@ -61,6 +209,25 @@ final class PriceAlertsTests: XCTestCase {
         XCTAssertTrue(fired([101, 100], below))
         XCTAssertFalse(fired([100, 90], below), "already at threshold is not a crossing")
         XCTAssertFalse(fired([99, 100], below))
+    }
+
+    func testDraftRequiresSameListingAndThresholdUnit() {
+        func field(_ kind: AlertKind, _ currency: String? = "USD", _ symbol: String = "AAPL") -> AlertThresholdDraft.Field {
+            .init(symbol: symbol, kind: kind, currency: currency)
+        }
+        let price = AlertThresholdDraft(field: field(.crossesAbove), value: 5)
+        XCTAssertEqual(price.value(for: field(.crossesBelow)), 5)
+        XCTAssertNil(price.value(for: field(.crossesAbove, "CAD")))
+        XCTAssertNil(price.value(for: field(.crossesAbove, nil)))
+        XCTAssertNil(price.value(for: field(.crossesAbove, "USD", "MSFT")))
+        XCTAssertNil(price.value(for: field(.dailyGain)))
+        XCTAssertNil(price.value(for: field(.yearHigh)))
+        let unknown = AlertThresholdDraft(field: field(.crossesAbove, nil), value: 5)
+        XCTAssertNil(unknown.value(for: field(.crossesAbove)))
+        let percent = AlertThresholdDraft(field: field(.dailyGain), value: 5)
+        XCTAssertEqual(percent.value(for: field(.dailyLoss, "CAD")), 5)
+        XCTAssertNil(percent.value(for: field(.crossesBelow)))
+        XCTAssertNil(percent.value(for: field(.dailyGain, "USD", "MSFT")))
     }
 
     func testDailyPercentRules() throws {
@@ -124,6 +291,113 @@ final class PriceAlertsTests: XCTestCase {
     }
 
     @MainActor
+    func testEarlyCloseRequiresNewFetchAfterConfirmationWindow() throws {
+        let close = try Date("2026-11-27T18:00:00Z", strategy: .iso8601)
+        func series(_ offset: Double) -> QuoteHistory {
+            QuoteHistory(symbol: "AAPL", currency: "USD", timezone: "America/New_York",
+                         bars: [.init(day: "2026-11-25", close: 99), .init(day: "2026-11-27", close: 101)], fetchedAt: close + offset)
+        }
+        XCTAssertEqual(AlertEvaluator.closeIssue(series(-60), now: close - 30), .unconfirmedClose)
+        XCTAssertEqual(AlertEvaluator.closeIssue(series(59), now: close + 60), .unconfirmedClose)
+        XCTAssertNil(AlertEvaluator.closeIssue(series(60), now: close + 60))
+        let box = MemoryBox()
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        let rule = AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 100)
+        XCTAssertTrue(store.addAndCheck(rule, positions: held, quotes: ["AAPL": series(59)], now: close + 300))
+        XCTAssertEqual(store.skipped[rule.id], .unconfirmedClose)
+        XCTAssertTrue(store.log.isEmpty)
+        for _ in 0..<2 { store.evaluate(positions: held, quotes: ["AAPL": series(60)], now: close + 300) }
+        XCTAssertEqual(store.log.count, 1)
+        XCTAssertNil(store.skipped[rule.id])
+    }
+
+    @MainActor
+    func testAddingChecksOnlyNewRuleAndPreservesOtherChecks() {
+        let box = MemoryBox()
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        let existing = AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 100)
+        let added = AlertRule(symbol: "AAPL", kind: .dailyGain, threshold: 1)
+        let fresh = ["AAPL": quote(closes: [99, 101])]
+        XCTAssertTrue(store.add(existing))
+        store.evaluate(positions: held, quotes: [:], now: now - 60)
+        XCTAssertTrue(store.addAndCheck(added, positions: held, quotes: fresh, now: now))
+        XCTAssertEqual(store.log.map { $0.ruleID }, [added.id])
+        XCTAssertEqual(store.skipped[existing.id], .noQuote)
+        XCTAssertEqual(store.lastEvaluated, now - 60)
+        let duplicate = AlertRule(symbol: " aapl ", kind: .dailyGain, threshold: 1)
+        XCTAssertTrue(store.containsRule(duplicate))
+        XCTAssertFalse(store.addAndCheck(duplicate, positions: held, quotes: fresh, now: now))
+        XCTAssertFalse(store.add(AlertRule(id: added.id, symbol: "AAPL", kind: .dailyLoss, threshold: 5)))
+        store.evaluate(positions: held, quotes: fresh, now: now)
+        XCTAssertEqual(store.log.count, 2)
+        XCTAssertNil(store.skipped[existing.id])
+        store.setPaused(true)
+        let paused = AlertRule(symbol: "AAPL", kind: .dailyGain, threshold: 2)
+        XCTAssertTrue(store.addAndCheck(paused, positions: held, quotes: fresh, now: now))
+        XCTAssertTrue(store.evaluatedRules.isEmpty)
+        XCTAssertEqual(store.log.count, 2)
+    }
+
+    @MainActor
+    func testEnablingRechecksOnlySelectedRuleAndClearsObsoleteGap() {
+        let box = MemoryBox()
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        let a = AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 100)
+        let b = AlertRule(symbol: "AAPL", kind: .dailyGain, threshold: 1)
+        XCTAssertTrue(store.add(a))
+        XCTAssertTrue(store.add(b))
+        let gap = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: "America/New_York",
+                               bars: [.init(day: "2026-12-09", close: 99), .init(day: "2026-12-11", close: 101)], fetchedAt: now)
+        store.evaluate(positions: held, quotes: ["AAPL": gap], now: now)
+        store.setEnabled(a.id, false) { XCTFail("disabled") }
+        XCTAssertNil(store.skipped[a.id])
+        XCTAssertFalse(store.evaluatedRules.contains(a.id))
+        func enable() {
+            store.setEnabled(a.id, true) {
+                store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [99, 101])], now: now, only: a.id)
+            }
+        }
+        enable()
+        XCTAssertEqual(store.log.map { $0.ruleID }, [a.id])
+        XCTAssertTrue(store.evaluatedRules.contains(a.id))
+        XCTAssertEqual(store.skipped[b.id], .missingPriorClose(day: "2026-12-10"))
+        store.setEnabled(a.id, false)
+        enable()
+        XCTAssertEqual(store.log.count, 1)
+        store.setPaused(true)
+        store.setEnabled(a.id, false)
+        store.setEnabled(a.id, true) { XCTFail("paused") }
+        store.setPaused(false)
+        XCTAssertTrue(store.skipped.isEmpty && store.evaluatedRules.isEmpty)
+        store.evaluate(positions: held, quotes: ["AAPL": gap], now: now)
+        store.setIncludeWatchOnly(!store.state.includeWatchOnly)
+        XCTAssertTrue(store.skipped.isEmpty && store.evaluatedRules.isEmpty)
+    }
+
+    @MainActor
+    func testFreshCloseMissingPreviousSessionRecoversOnlyOnce() {
+        let box = MemoryBox()
+        let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
+        let rule = AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 100)
+        XCTAssertTrue(store.add(rule))
+        let gap = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: "America/New_York",
+                               bars: [.init(day: "2026-12-09", close: 99), .init(day: "2026-12-11", close: 101)], fetchedAt: now)
+        store.evaluate(positions: held, quotes: ["AAPL": gap], now: now)
+        XCTAssertEqual(store.skipped[rule.id], .missingPriorClose(day: "2026-12-10"))
+        XCTAssertEqual(store.skipped[rule.id]?.title(true), "缺前收，未判断")
+        XCTAssertEqual(store.skipped[rule.id]?.title(false), "Missing prior close, not checked")
+        XCTAssertTrue(store.log.isEmpty)
+        let old = AlertEvaluator.evaluate(rules: [rule], positions: held, quotes: ["AAPL": gap],
+                                          now: now + 37 * 3600, alreadyFired: [])
+        XCTAssertEqual(old.skipped[rule.id], .stale)
+        for _ in 0..<3 {
+            store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [99, 101])], now: now)
+        }
+        XCTAssertNil(store.skipped[rule.id])
+        XCTAssertEqual(store.log.map { $0.day }, ["2026-12-11"])
+    }
+
+    @MainActor
     func testStaleFirstThenRecoveryFiresExactlyOnce() {
         let box = MemoryBox()
         let store = PriceAlertStore(persistence: box.persistence, notifier: .none, calendar: utcCalendar())
@@ -175,7 +449,7 @@ final class PriceAlertsTests: XCTestCase {
         let box = MemoryBox()
         let notifier = AlertNotifier(authorize: { await recorder.authorize(); return true },
                                      deliver: { id, _, _ in await recorder.deliver(id); return true })
-        let store = PriceAlertStore(persistence: box.persistence, notifier: notifier, calendar: utcCalendar())
+        let store = PriceAlertStore(persistence: box.persistence, notifier: notifier, calendar: utcCalendar(), clock: { now })
         let calls = await recorder.authorizeCalls
         XCTAssertEqual(calls, 0)
         XCTAssertEqual(box.loads, 0, "init must not read persistence")
@@ -198,7 +472,9 @@ final class PriceAlertsTests: XCTestCase {
                                                  "MSFT": quote("MSFT", closes: [100, 90])], now: now)
         await store.delivery?.value
         let delivered = await recorder.delivered
-        XCTAssertEqual(delivered, [AlertEvent.key(rule: msft.id, day: "2026-12-11")])
+        XCTAssertEqual(delivered.count, 1)
+        XCTAssertNotNil(delivered.first.flatMap(UUID.init(uuidString:)))
+        XCTAssertEqual(store.log.first?.id, AlertEvent.key(rule: msft.id, day: "2026-12-11"))
         XCTAssertEqual(store.log.first?.notified, true)
         XCTAssertEqual(store.log.last?.notified, false)
     }
@@ -327,8 +603,8 @@ final class PriceAlertsArchiveAndDeliveryTests: XCTestCase {
         XCTAssertEqual(persistence.load(), .corrupt, "no version field")
         try Data(#"{"version":1,"rules":"oops"}"#.utf8).write(to: url)
         XCTAssertEqual(persistence.load(), .corrupt, "known version, bad body")
-        try Data(#"{"version":2,"rules":[]}"#.utf8).write(to: url)
-        XCTAssertEqual(persistence.load(), .unsupportedVersion(2))
+        try Data(#"{"version":3,"rules":[]}"#.utf8).write(to: url)
+        XCTAssertEqual(persistence.load(), .unsupportedVersion(3))
 
         // A directory where the file should be exists but cannot be read as data.
         let blocked = dir.appendingPathComponent("Blocked.json", isDirectory: true)
@@ -398,7 +674,7 @@ final class PriceAlertsArchiveAndDeliveryTests: XCTestCase {
             try? await Task.sleep(for: .seconds(30))
             return !Task.isCancelled
         })
-        let store = PriceAlertStore(persistence: .memory, notifier: notifier, calendar: utcCalendar())
+        let store = PriceAlertStore(persistence: .memory, notifier: notifier, calendar: utcCalendar(), clock: { now }, cooldown: 0)
         await store.setNotifications(true)
         store.add(AlertRule(symbol: "AAPL", kind: .dailyGain, threshold: 2))
         store.add(AlertRule(symbol: "AAPL", kind: .crossesAbove, threshold: 102))
@@ -411,7 +687,7 @@ final class PriceAlertsArchiveAndDeliveryTests: XCTestCase {
         let second = try XCTUnwrap(store.delivery)
         XCTAssertEqual(store.pendingDeliveries, 2)
 
-        // Wait until both batches are blocked inside their first delivery.
+        // Wait until both batches are blocked inside their coalesced submission.
         for _ in 0..<200 where await recorder.delivered.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         let started = await recorder.delivered
         XCTAssertEqual(started.count, 2)
@@ -421,7 +697,7 @@ final class PriceAlertsArchiveAndDeliveryTests: XCTestCase {
         await first.value
         await second.value
         let delivered = await recorder.delivered
-        XCTAssertEqual(delivered.count, 2, "the second AAPL alert in batch one was never started")
+        XCTAssertEqual(delivered.count, 2, "one submission per cancelled batch")
         XCTAssertEqual(store.log.count, 3)
         XCTAssertTrue(store.log.allSatisfy { !$0.notified })
     }
@@ -434,7 +710,7 @@ final class PriceAlertsArchiveAndDeliveryTests: XCTestCase {
             try? await Task.sleep(for: .seconds(30))
             return !Task.isCancelled
         })
-        let store = PriceAlertStore(persistence: .memory, notifier: notifier, calendar: utcCalendar())
+        let store = PriceAlertStore(persistence: .memory, notifier: notifier, calendar: utcCalendar(), clock: { now })
         await store.setNotifications(true)
         store.add(AlertRule(symbol: "AAPL", kind: .dailyGain, threshold: 2))
         store.evaluate(positions: held, quotes: ["AAPL": quote(closes: [100, 105])], now: now)
