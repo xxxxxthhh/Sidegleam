@@ -54,6 +54,73 @@ final class NewsEventQuickActionTests: XCTestCase {
         XCTAssertEqual(NewsEventQuickAction.firstSource(stored.event)?.url.absoluteString, "https://example.invalid/replaced")
     }
 
+    /// Company drawers save the whole original event from the read-only cache, without loading News.
+    func testCompanyDrawerSavesWholeEventWithoutLoadingNews() throws {
+        final class Box: @unchecked Sendable { var access = true; var now = Date(timeIntervalSince1970: 1_800_000_600) }
+        let box = Box()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let disk = NewsPersistence(fileURL: folder.appendingPathComponent("news.json"))
+        let stories = [NewsItem(id: "a", sourceID: "s", sourceTitle: "Wire", title: "[ABC] Results", link: "https://example.invalid/a",
+                                published: Date(timeIntervalSince1970: 1_800_000_000), snippet: ""),
+                       NewsItem(id: "x", sourceID: "s", sourceTitle: "Wire", title: "[XYZ] Supplier", link: nil,
+                                published: Date(timeIntervalSince1970: 1_800_000_000), snippet: "")]
+        func write(_ events: [NewsRankedEvent]) throws {
+            var state = NewsState()
+            state.sources = [NewsSource(id: "s", url: "https://example.invalid/rss", title: "Wire", addedAt: Date(timeIntervalSince1970: 1_700_000_000))]
+            state.cache["s"] = NewsFeedSnapshot(title: "Wire", items: stories, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
+            state.ranking.events = events
+            try disk.save(state)
+        }
+        try write([event(stories.map(NewsRankedMember.init(item:)))])
+        let store = NewsStore(persistence: disk, client: WebClient { _ in throw URLError(.notConnectedToInternet) },
+                              now: { box.now }, personalAccess: { box.access }, readKey: { _ in nil })
+        let cached = try XCTUnwrap(store.companyNews())
+        let data = CompanySnapshot(symbol: "ABC", positions: [], quotes: [:], context: CompanyContext(), news: cached.items, now: box.now, events: cached.events)
+        let group = try XCTUnwrap(data.headlines.first { $0.event != nil })
+        let original = try XCTUnwrap(group.event)
+        XCTAssertEqual(group.items.map(\.id), ["a"])
+        XCTAssertEqual(original.members.count, 2)
+
+        store.prepareCompanyEvents()
+        XCTAssertNil(store.savedEvents.failure)
+        // A copy filtered to this company's coverage is never written.
+        let filtered = NewsRankedEvent(id: original.id, batchID: original.batchID, title: original.title, importance: original.importance,
+                                       members: [NewsRankedMember(item: stories[0])], rankedAt: original.rankedAt, model: original.model)
+        XCTAssertEqual(store.saveCompanyEvent(filtered), .changed)
+        XCTAssertEqual(store.saveCompanyEvent(original), .done)
+        let entry = try XCTUnwrap(store.savedEvents.entry(original.id))
+        XCTAssertEqual(entry.event, original)
+        XCTAssertEqual(NewsEventQuickAction.saved(original, entry: entry), .saved(entry))
+
+        // A newer version with the same ID is only reported; it never overwrites or removes the stored one.
+        let updated = event(original.members, title: "Group (updated)")
+        try write([updated])
+        XCTAssertEqual(NewsEventQuickAction.saved(updated, entry: store.savedEvents.entry(updated.id)), .otherVersion)
+        XCTAssertEqual(store.saveCompanyEvent(updated), .refused)
+        XCTAssertEqual(store.removeCompanyEvent(NewsSavedEvents.Entry(event: updated, savedAt: entry.savedAt)), .changed)
+        XCTAssertEqual(store.savedEvents.entries, [entry])
+
+        // Stopped: nothing is written.
+        box.access = false
+        XCTAssertEqual(store.removeCompanyEvent(entry), .refused)
+        XCTAssertEqual(store.savedEvents.entries, [entry])
+        box.access = true
+        XCTAssertEqual(store.removeCompanyEvent(entry), .done)
+        XCTAssertTrue(store.savedEvents.entries.isEmpty)
+        XCTAssertEqual(store.saveCompanyEvent(original), .changed)
+
+        // Expired or removed events are refused too.
+        box.now = updated.rankedAt + NewsRankingState.retention
+        XCTAssertEqual(store.saveCompanyEvent(updated), .changed)
+        box.now = updated.rankedAt + 60
+        try write([])
+        XCTAssertEqual(store.saveCompanyEvent(updated), .changed)
+        XCTAssertTrue(store.savedEvents.entries.isEmpty)
+        XCTAssertFalse(store.loaded)
+        XCTAssertEqual(store.state, NewsState())
+    }
+
     /// Feed and Saved rows: the star follows the reader's full-metadata bookmark, the arrow only a web link,
     /// and a Saved row keeps its own snapshot link even when the feed reuses the ID.
     func testStoryRowActionsUseFullMatchAndSavedSnapshot() throws {

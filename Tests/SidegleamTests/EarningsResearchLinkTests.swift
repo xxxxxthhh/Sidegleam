@@ -129,4 +129,35 @@ struct EarningsResearchLinkTests {
         // Exact full code only.
         #expect(EarningsTarget.destination(shownLast.id, symbol: "DEMO.AB", in: events) == nil)
     }
+
+    @Test func companyDrawerDatesOpenTheirOwnEntryIncludingStandaloneCalls() throws {
+        let now = Date(timeIntervalSince1970: 1_796_126_400) // 2026-12-01 12:00 UTC, synthetic
+        func entry(_ symbol: String, _ day: String, eps: Double? = nil) -> EarningsEvent {
+            var event = EarningsEvent(symbol: symbol, day: day, source: .manual, updatedAt: Date(timeIntervalSince1970: 0))
+            event.epsActual = eps
+            return event
+        }
+        let older = entry("DEMO.A", "2026-07-22", eps: 1.0)
+        let last = entry("DEMO.A", "2026-10-22", eps: 1.2)
+        let next = entry("DEMO.A", "2027-01-21")
+        let moment = EarningsMoment(day: "2026-12-10", time: "09:00", zone: "UTC")
+        let call = EarningsEvent(symbol: "DEMO.A", day: moment.day, callOnly: true, callStatus: .confirmed, callTime: moment, updatedAt: now)
+        let lookalike = EarningsEvent(symbol: "DEMO.AB", day: moment.day, callOnly: true, callStatus: .confirmed, callTime: moment, updatedAt: now)
+        let events = [older, last, next, call, lookalike]
+        let state = CompanySnapshot.EarningsState(symbol: "DEMO.A", context: CompanyContext(events: events, today: "2026-12-01"),
+                                                  quote: nil, now: now)
+        let shownNext = try #require(state.next)
+        let shownCall = try #require(state.call)
+        let shownLast = try #require(state.last)
+        // The standalone call is its own entry, separate from the next release.
+        #expect(shownCall.id != shownNext.id)
+        let picked = [shownNext, shownCall, shownLast].map { shown -> String? in
+            let target = EarningsTarget(symbol: "DEMO.A", report: shown.id)
+            return target.report.flatMap { EarningsTarget.destination($0, symbol: target.symbol, in: events) }
+        }
+        #expect(picked == [next.id, call.id, last.id])
+        #expect(Set(picked.compactMap { $0 }).count == 3 && !picked.contains(older.id))
+        // A removed call never falls back to the release or the other company's call.
+        #expect(EarningsTarget.destination(shownCall.id, symbol: "DEMO.A", in: [older, last, next, lookalike]) == nil)
+    }
 }

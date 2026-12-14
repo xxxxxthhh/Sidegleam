@@ -65,6 +65,47 @@ import Testing
         #expect(ResearchFocus.monitor("shared", focus: .draft, in: later) == nil)
     }
 
+    /// Company drawer: latest verdict, next release and last report each on a different verdict with the same item ID.
+    func drawer(next link: String?, last lastLink: String?, extra: (inout [ResearchVerdict]) -> Void = { _ in }) throws -> (CompanySnapshot, [ResearchVerdict]) {
+        var latest = rows[0]
+        latest.id = "edit-latest"
+        latest.stanceDay = "2026-10-10"
+        latest.monitoring[0].trigger = "latest"
+        var all = [latest] + rows
+        extra(&all)
+        let now = try Date("2026-10-23T12:00:00Z", strategy: .iso8601)
+        let next = EarningsEvent(symbol: latest.symbol, day: "2026-10-28", fiscalPeriod: "Q4", researchID: link, updatedAt: now)
+        let context = CompanyContext(verdicts: all, events: [next, event(latest.symbol, link: lastLink)], today: today)
+        return (CompanySnapshot(symbol: latest.symbol, positions: [], quotes: [:], context: context, news: [], now: now), all)
+    }
+
+    @Test func companyDrawerGroupsEditTheirOwnLinkedVerdicts() throws {
+        let (data, all) = try drawer(next: "edit-newer", last: "edit-older")
+        // What each drawer Edit passes (listing, that group's `monitoring.verdict`, item), resolved as the Research sheet does.
+        func edit(_ verdict: String?) -> ResearchMonitorItem? {
+            let focus = ResearchFocus.resolve(symbol: data.symbol, id: verdict, alert: nil, in: all, today: today, canDraft: true)
+            return ResearchFocus.monitor("shared", focus: focus, in: all)?.item
+        }
+        #expect(data.verdict?.id == "edit-latest" && edit(data.verdict?.id)?.trigger == "latest")
+        #expect(data.nextMonitoring?.verdict == "edit-newer" && edit(data.nextMonitoring?.verdict)?.trigger == "newer")
+        #expect(data.monitoring?.verdict == "edit-older" && edit(data.monitoring?.verdict)?.trigger == "older")
+        #expect(!data.nextLinkUnavailable && !data.lastLinkUnavailable)
+    }
+
+    @Test func lastReportDistinguishesBrokenAndEmptyLinksLikeTheNextRelease() throws {
+        // Archived after linking: unavailable, no group and so no Edit; the newer twin is not substituted.
+        let (broken, _) = try drawer(next: "edit-older", last: "edit-older") { $0[2].archived = true }
+        #expect(broken.lastLinkUnavailable && broken.monitoring == nil)
+        #expect(broken.nextLinkUnavailable && broken.nextMonitoring == nil)
+        // Valid but without items: not unavailable, still no group.
+        let (empty, _) = try drawer(next: "edit-older", last: "edit-older") { $0[2].monitoring = [] }
+        #expect(!empty.lastLinkUnavailable && empty.monitoring == nil && empty.last?.researchID == "edit-older")
+        #expect(!empty.nextLinkUnavailable && empty.nextMonitoring == nil)
+        // No link: the automatic latest verdict, never flagged.
+        let (automatic, _) = try drawer(next: nil, last: nil)
+        #expect(automatic.monitoring?.verdict == "edit-latest" && !automatic.lastLinkUnavailable)
+    }
+
     @Test func samplesAndBrokenLinksStayReadOnlyAndOrdinaryOpensAreUnchanged() {
         let rows = rows
         let symbol = rows[0].symbol
