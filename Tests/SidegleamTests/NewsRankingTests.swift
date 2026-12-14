@@ -982,6 +982,48 @@ final class NewsRankStoreTests: XCTestCase {
         }
     }
 
+    func testNewsAIChangesStopModelTasksButKeepFeedSchedule() async throws {
+        let clock = NewsTestClock(NewsRankFixtures.shanghaiDate(2026, 11, 25, 12, 0))
+        let client = ScriptedClient([.success((scheduledFeed(0), 200)), .success((scheduledFeed(1), 200))])
+        let store = NewsStore(persistence: tempPersistence(), client: client.client, now: { clock.now },
+                              calendar: NewsRankFixtures.shanghai, personalAccess: { true },
+                              readKey: { _ in XCTFail("No model key should be needed"); return nil })
+        store.loadIfNeeded()
+        defer { store.stopSession() }
+        _ = try store.addSource("https://feed.example.invalid/rss")
+        var settings = NewsAISettings(enabled: true, endpoint: "https://first.example.invalid/v1/chat/completions", model: "original")
+        store.updateAISettings(settings)
+        store.refresh()
+        await store.waitForRefresh()
+        store.startAutoRefresh(pollEvery: 3600)
+        let due = try XCTUnwrap(store.nextScheduledRefresh)
+        XCTAssertTrue(store.startRankingSession(.init(source: try XCTUnwrap(store.sources.first), settings: settings, chinese: false)))
+        let plan = DailyOverviewPlan(settings: settings, hour: 23, chinese: false)
+        store.startDailyOverview(plan)
+        XCTAssertEqual(store.aiSettingsStops(for: settings), [])
+        store.updateAISettings(settings)
+        XCTAssertNotNil(store.rankingSession)
+        XCTAssertEqual(store.dailyPlan, plan)
+        settings.model = "replacement"
+        XCTAssertEqual(store.aiSettingsStops(for: settings), [.automaticRanking, .dailyOverview(hour: 23)])
+        store.updateAISettings(settings)
+        XCTAssertNil(store.rankingSession)
+        XCTAssertNil(store.dailyPlan)
+        XCTAssertEqual(store.aiSettingsStops(for: NewsAISettings()), [])
+        store.setRefreshPreview(true, chinese: false)
+        XCTAssertEqual(store.previewLanguage, false)
+        settings.endpoint = "https://second.example.invalid/v1/chat/completions"
+        XCTAssertEqual(store.aiSettingsStops(for: settings), [.refreshPreview])
+        store.updateAISettings(settings)
+        XCTAssertNil(store.previewLanguage)
+        XCTAssertTrue(store.autoRefresh)
+        XCTAssertEqual(store.nextScheduledRefresh, due)
+        clock.set(due)
+        XCTAssertTrue(store.scheduledTick())
+        await store.waitForRefresh()
+        XCTAssertEqual(client.requests.map(\.httpMethod), ["GET", "GET"])
+    }
+
     func testRankingSessionStopsOnRateLimitExpiryOrScopeChange() async throws {
         for reason in ["429", "expired", "settings", "stop", "tracking", "feed"] {
             let clock = NewsTestClock(NewsRankFixtures.shanghaiDate(2026, 11, 25, 12, 0))

@@ -48,6 +48,10 @@ final class NewsStore {
     let overviewArchive: NewsOverviewArchive
     let briefArchive: NewsOverviewArchive
     let savedEvents: NewsSavedEvents
+    private(set) var dailyPlan: DailyOverviewPlan?
+    private(set) var dailyStatus: DailyOverviewStatus = .off
+    @ObservationIgnored private var dailyTask: Task<Void, Never>?
+    @ObservationIgnored private var dailyAttempts = Set<String>()
     @ObservationIgnored private let personalAccess: @MainActor () -> Bool
     private(set) var state = NewsState()
     private(set) var status: [String: NewsSourceStatus] = [:]
@@ -562,6 +566,7 @@ final class NewsStore {
         guard !invalidArchive, settings != state.ai else { return }
         setRefreshPreview(false, chinese: false)
         cancelRanking()
+        stopDailyOverview()
         state.ai = settings
         persist()
     }
@@ -579,6 +584,8 @@ final class NewsStore {
         case rankingPreview
         /// A reviewed batch authorized to send once after the next refresh.
         case deferredRanking
+        /// The authorized daily overview, sending after this local hour.
+        case dailyOverview(hour: Int)
     }
 
     func aiSettingsStops(for settings: NewsAISettings) -> [AISettingsStop] {
@@ -592,6 +599,7 @@ final class NewsStore {
         default: break
         }
         if deferredRanking != nil { stops.append(.deferredRanking) }
+        if let dailyPlan { stops.append(.dailyOverview(hour: dailyPlan.hour)) }
         return stops
     }
 
@@ -780,10 +788,84 @@ final class NewsStore {
     /// Ends the Personal session: stops the timer and cancels feed and ranking requests. State is kept.
     func stopSession() {
         setRefreshPreview(false, chinese: false)
+        stopDailyOverview()
         stopAutoRefresh()
         cancelRanking()
         cancelAll()
     }
+
+    func startDailyOverview(_ plan: DailyOverviewPlan) {
+        guard dailyPlan == nil else { return }
+        guard personalAccess(), loaded, !invalidArchive, storageError == nil,
+              plan.valid, plan.settings == aiSettings else { dailyStatus = .failed; return }
+        dailyPlan = plan
+        dailyStatus = .waiting
+        tickDailyOverview()
+    }
+
+    func stopDailyOverview() {
+        dailyTask?.cancel()
+        dailyTask = nil
+        dailyPlan = nil
+        dailyStatus = .off
+    }
+
+    func tickDailyOverview() {
+        guard let plan = dailyPlan else { return }
+        guard personalAccess(), plan.settings == aiSettings, storageError == nil else {
+            stopDailyOverview(); dailyStatus = .failed; return
+        }
+        let date = now()
+        let local = Calendar.autoupdatingCurrent
+        let day = DayStamp.string(from: date, calendar: local)
+        guard dailyTask == nil else { return }
+        guard !dailyAttempts.contains(day) else {
+            if dailyStatus != .saved && dailyStatus != .skipped { dailyStatus = .attempted }
+            return
+        }
+        dailyStatus = .waiting
+        guard local.component(.hour, from: date) >= plan.hour, rankTask == nil else { return }
+        let input = NewsOverview(events: rankedEvents, settings: plan.settings, chinese: plan.chinese, now: date,
+                                 includeSnippets: plan.includeSnippets, cached: { item(id: $0) })
+        guard !input.events.isEmpty else { return }
+        overviewArchive.reload()
+        guard overviewArchive.failure == nil, let request = try? input.request() else {
+            stopDailyOverview(); dailyStatus = .failed; return
+        }
+        if overviewArchive.entries.contains(where: { local.isDate($0.savedAt, inSameDayAs: date) }) {
+            dailyAttempts.insert(day); dailyStatus = .skipped; return
+        }
+        guard overviewArchive.entries.count < 365 else { stopDailyOverview(); dailyStatus = .failed; return }
+        dailyAttempts.insert(day)
+        dailyStatus = .running
+        dailyTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                guard self.personalAccess(), self.dailyPlan == plan,
+                      let key = try self.readKey(request.endpoint) else { throw NewsSummaryError.missingKey }
+                let text = try await request.send(apiKey: key, client: self.client)
+                guard !Task.isCancelled, self.dailyPlan == plan else { return }
+                let finished = self.now()
+                guard self.personalAccess(), self.aiSettings == plan.settings,
+                      DayStamp.string(from: finished, calendar: local) == day else { throw NewsSummaryError.invalidReply }
+                self.overviewArchive.reload()
+                guard self.overviewArchive.failure == nil else { throw NewsOverviewArchive.Failure.invalid }
+                self.dailyTask = nil
+                if self.overviewArchive.entries.contains(where: { local.isDate($0.savedAt, inSameDayAs: finished) }) {
+                    self.dailyStatus = .skipped
+                } else if self.overviewArchive.save(text, overview: input, at: finished) {
+                    self.dailyStatus = .saved
+                } else { throw NewsOverviewArchive.Failure.invalid }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.dailyTask = nil
+                self.dailyPlan = nil
+                self.dailyStatus = .failed
+            }
+        }
+    }
+
+    func waitForDailyOverview() async { await dailyTask?.value }
 
     // MARK: AI ranking
 

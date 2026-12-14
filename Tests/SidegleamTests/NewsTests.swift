@@ -362,6 +362,90 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertEqual(client.requestCount, 1)
     }
 
+    func testDailyExcerptsRequireExplicitFixedSessionScope() async throws {
+        let client = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Summary"}}]}"#.utf8), 200))])
+        let (store, original) = try dailyFixture(client)
+        XCTAssertFalse(original.includeSnippets)
+        let waiting = DailyOverviewPlan(settings: original.settings, hour: 23, chinese: false)
+        store.startDailyOverview(waiting)
+        var opted = original
+        opted.includeSnippets = true
+        store.startDailyOverview(opted)
+        XCTAssertEqual(store.dailyPlan, waiting)
+        XCTAssertEqual(client.requestCount, 0)
+        store.stopDailyOverview()
+        store.startDailyOverview(opted)
+        await store.waitForDailyOverview()
+        XCTAssertEqual(store.dailyStatus, .saved)
+        let body = String(decoding: try XCTUnwrap(client.requests.first?.httpBody), as: UTF8.self)
+        XCTAssertTrue(body.contains("SECRET_SNIPPET"))
+        XCTAssertFalse(body.contains("web_search_options"))
+        store.stopDailyOverview()
+        store.startDailyOverview(original)
+        XCTAssertEqual(store.dailyPlan?.includeSnippets, false)
+        XCTAssertEqual(client.requestCount, 1)
+    }
+
+    func testDailyOverviewRequiresSessionConsentAndArchivesOnce() async throws {
+        let scripted = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Summary"}}]}"#.utf8), 200))])
+        let (store, plan) = try dailyFixture(scripted)
+        store.tickDailyOverview()
+        XCTAssertEqual(scripted.requestCount, 0)
+        store.startDailyOverview(plan)
+        store.tickDailyOverview()
+        await store.waitForDailyOverview()
+        XCTAssertEqual(store.dailyStatus, .saved)
+        store.overviewArchive.reload()
+        XCTAssertEqual(store.overviewArchive.entries.map(\.text), ["Summary"])
+        let body = String(decoding: try XCTUnwrap(scripted.requests.first?.httpBody), as: UTF8.self)
+        XCTAssertTrue(body.contains("Ranked title"))
+        XCTAssertFalse(body.contains("SECRET_SNIPPET"))
+        store.stopSession()
+        XCTAssertNil(store.dailyPlan)
+        store.startDailyOverview(plan)
+        await store.waitForDailyOverview()
+        XCTAssertEqual(scripted.requestCount, 1)
+    }
+
+    func testDailyOverviewSkipsExistingHistoryAndRejectsRevokedSettings() async throws {
+        let client = ScriptedClient([])
+        let (store, plan) = try dailyFixture(client)
+        XCTAssertTrue(store.overviewArchive.save("Manual"))
+        store.startDailyOverview(plan)
+        XCTAssertEqual(store.dailyStatus, .skipped)
+        store.updateAISettings(NewsAISettings(enabled: true, model: "other"))
+        XCTAssertNil(store.dailyPlan)
+        let (early, _) = try dailyFixture(client)
+        early.startDailyOverview(DailyOverviewPlan(settings: plan.settings, hour: 23, chinese: true))
+        XCTAssertEqual(early.dailyStatus, .waiting)
+        let (empty, _) = try dailyFixture(client, empty: true)
+        empty.startDailyOverview(plan)
+        XCTAssertEqual(empty.dailyStatus, .waiting)
+        let (demo, _) = try dailyFixture(client, allowed: false)
+        demo.startDailyOverview(plan)
+        XCTAssertNil(demo.dailyPlan)
+        let (cancelled, _) = try dailyFixture(client)
+        cancelled.startDailyOverview(plan)
+        cancelled.stopSession()
+        await Task.yield()
+        XCTAssertTrue(cancelled.overviewArchive.entries.isEmpty)
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    func testDailyOverviewFailureStopsWithoutRetry() async throws {
+        let client = ScriptedClient([.success((Data(), 429))])
+        let (store, plan) = try dailyFixture(client)
+        store.startDailyOverview(plan)
+        await store.waitForDailyOverview()
+        XCTAssertNil(store.dailyPlan)
+        XCTAssertEqual(store.dailyStatus, .failed)
+        store.startDailyOverview(plan)
+        XCTAssertEqual(store.dailyStatus, .attempted)
+        store.tickDailyOverview()
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertTrue(store.overviewArchive.entries.isEmpty)
+    }
+
     func testNothingIsReadOrFetchedBeforeExplicitActions() {
         let scripted = ScriptedClient([])
         let persistence = tempPersistence()
