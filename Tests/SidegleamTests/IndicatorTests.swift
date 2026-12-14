@@ -3,6 +3,49 @@ import Testing
 @testable import Sidegleam
 
 @MainActor struct IndicatorTests {
+    @Test func explicitFormatFollowsOnlyReviewedSymbolAndSurvivesReload() throws {
+        let input = #"{"macros":[{"symbol":"TEST","name":"Sample yield","unit":"bp","decimals":3},{"symbol":"TEST","name":"Other","unit":"pt"}]}"#
+        var review = try PositionImport(Data(input.utf8))
+        review.select(0, enabled: true)
+        #expect(review.plan(existing: []).formats.isEmpty)
+        review.rows[0].useFormat = true
+        let plan = review.plan(existing: [])
+        let format = try #require(plan.formats["TEST"])
+        #expect(format.name == "Sample yield")
+        #expect(format.unit == .basisPoints)
+        #expect(format.decimals == 3)
+        #expect(review.plan(existing: plan.additions).formats.isEmpty)
+        review.select(1, enabled: true)
+        #expect(review.plan(existing: []).formats.isEmpty)
+        review.rows[0].target = "OTHER"
+        #expect(!review.rows[0].selected && !review.rows[0].useFormat)
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let list = Watchlist(file: file, key: { nil })
+        try list.replace(plan.additions, pinning: plan.indicators, formats: plan.formats)
+        let restored = Watchlist(file: file, key: { nil })
+        #expect(restored.indicatorUnits["TEST"] == .basisPoints)
+        #expect(restored.indicatorFormats["TEST"] == format)
+        try restored.setIndicator("TEST", unit: nil)
+        #expect(restored.indicatorFormats.isEmpty)
+    }
+
+    @Test func malformedFormatsDoNotBlockValidSymbolsOrEscapeMacroGroup() throws {
+        let input = #"{"sessions":[{"stocks":[{"symbol":"A","name":"Private","unit":"bp"}]}],"macros":[{"symbol":"B","decimals":9},{"symbol":"C","unit":"unknown"},{"symbol":"D","unit":3},{"symbol":"E","name":"a\u202eb"},{"symbol":"F","unit":"pt","decimals":0}]}"#
+        var review = try PositionImport(Data(input.utf8))
+        for i in review.rows.indices {
+            review.select(i, enabled: true)
+            review.rows[i].useFormat = true
+        }
+        let plan = review.plan(existing: [])
+        #expect(plan.additions.count == 6)
+        #expect(plan.formats.count == 1)
+        #expect(plan.formats["F"]?.unit == .points)
+        #expect(plan.formats["F"]?.priceText(12.2) == "12")
+        #expect(IndicatorUnit.points.text(1.234, decimals: 3) == "+1.234 pt")
+        #expect(IndicatorUnit.basisPoints.text(15, decimals: 3) == "+15 bp")
+    }
+
     @Test func manualFormatSurvivesReloadAndQuickUnitChanges() throws {
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -178,6 +221,20 @@ import Testing
         #expect(yen.boardPrice(150.25, format: format) == "150.250")
         #expect(quote("USD/JPY", "JPY").boardPrice(150.25, format: nil) == "150.25")
         #expect(stock.boardPrice(0.0000123, format: nil) == "0.0000123")
+    }
+
+    @Test func importedIndicatorsKeepOnlyConfirmedNewSymbols() throws {
+        let input = #"{"macros":[{"symbol":"JPY=X"},{"symbol":"GC=F"},{"symbol":"ABC"},{"symbol":"XYZ"}]}"#
+        var review = try PositionImport(Data(input.utf8))
+        for i in 0...2 { review.select(i, enabled: true) }
+        review.select(3, enabled: false)
+        let existing = [Position(symbol: "ABC", shares: 1)]
+        let plan = review.plan(existing: existing)
+        #expect(plan.indicators == ["USD/JPY"])
+        let model = Watchlist(file: nil, key: { nil })
+        try model.replace(existing + plan.additions, pinning: plan.indicators)
+        #expect(model.indicatorUnits == ["USD/JPY": .percent])
+        #expect(model.positions.last?.shares == 0)
     }
 
     @Test func indicatorMetadataSurvivesReloadAndDeletionPrunesIt() throws {
