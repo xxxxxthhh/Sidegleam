@@ -226,5 +226,17 @@ struct SeoulScheduleTests {
         let closing = recorded("2026-12-30T06:29:00Z", base: 70_000)
         #expect(closing.replayBaseDay(for: final, at: at("2026-12-30T08:00:00Z")) == "2026-12-29")
         #expect(closing.replayBaseDay(for: final, at: at("2026-12-31T02:00:00Z")) == nil)
+        // Briefing sessions read the same schedule: special hours, closures and the exact previous session.
+        let positions = [Position(symbol: stock, shares: 1)]
+        let market = BriefingMarket.markets(positions: positions, quotes: [stock: seoul], includeAsian: true).first
+        #expect(market?.id == "KR")
+        #expect(market?.session(on: at("2026-01-02T03:00:00Z")) == BriefingSession(open: at("2026-01-02T01:00:00Z"), close: at("2026-01-02T06:30:00Z")))
+        #expect(market?.session(on: at("2026-11-19T03:00:00Z")) == BriefingSession(open: at("2026-11-19T01:00:00Z"), close: at("2026-11-19T07:30:00Z")))
+        #expect(market?.session(on: at("2026-12-30T03:00:00Z")) == BriefingSession(open: at("2026-12-30T00:00:00Z"), close: at("2026-12-30T06:30:00Z")))
+        for day in ["2026-01-01", "2026-02-17", "2026-06-03", "2026-12-31"] {
+            #expect(market?.session(on: at(day + "T03:00:00Z")) == nil, "\(day)")
+        }
+        #expect(market?.previousTradingDay(before: at("2026-02-19T02:00:00Z")) == "2026-02-13")
+        #expect(market?.previousTradingDay(before: at("2026-11-20T02:00:00Z")) == "2026-11-19")
     }
 }

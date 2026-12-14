@@ -127,6 +127,12 @@ struct TaipeiScheduleTests {
         }
         #expect(TradingSchedule.coversSessionCalendar(taipei, year: 2026) && TradingSchedule.coversSessionCalendar(taipei, year: 2027))
         #expect(!TradingSchedule.coversSessionCalendar(taipei, year: 2025) && !TradingSchedule.coversSessionCalendar(taipei, year: 2028))
+        // Briefing sessions read the same schedule: a settlement-only day has none.
+        let positions = [Position(symbol: stock, shares: 1)]
+        let market = BriefingMarket.markets(positions: positions, quotes: [stock: taipei], includeAsian: true).first
+        #expect(market?.id == "TW")
+        #expect(market?.session(on: at("2026-02-12T02:00:00Z")) == nil)
+        #expect(market?.previousTradingDay(before: at("2026-02-23T02:00:00Z")) == "2026-02-11")
     }
 
     @Test func referenceCloseIsTheExactConfirmedPriorSessionAndPlaceholdersNeverCount() throws {
