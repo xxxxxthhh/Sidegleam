@@ -73,6 +73,26 @@ struct SidegleamApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             AppearanceCommands()
+            WorkspaceSettingsCommands()
+        }
+    }
+}
+
+/// Sidegleam > Workspace Settings… (⌘,) replaces the standard Settings item and opens the personal workspace's settings
+/// popover through its focused binding. Demo publishes no binding, so the item stays disabled there and never switches spaces.
+struct WorkspaceSettingsCommands: Commands {
+    @FocusedValue(\.workspaceSettings) private var settings
+    @FocusedValue(\.appearanceControl) private var appearance
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            let chinese = settings?.chinese ?? appearance?.chinese ?? (Locale.preferredLanguages.first?.hasPrefix("zh") == true)
+            Button(chinese ? "工作区设置…" : "Workspace Settings…") {
+                guard let settings, settings.available else { return }
+                settings.presented.wrappedValue = true
+            }
+            .keyboardShortcut(",")
+            .disabled(settings?.available != true)
         }
     }
 }

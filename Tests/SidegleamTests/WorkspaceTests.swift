@@ -106,4 +106,76 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(AppearanceCycle.next(after: .light), .dark)
         XCTAssertNil(AppearanceCycle.next(after: .dark))
     }
+
+    // Synthetic display IDs only; nothing here touches NSScreen or a window.
+    private let builtIn = DisplayChoice(id: 1, name: "Sample Built-in")
+    private let external = DisplayChoice(id: 2, name: "Sample External")
+
+    func testDisplayReturnFallsBackToMainAndReturnsOnSameID() {
+        var rule = DisplayReturn()
+        rule.choose(external, screens: [1, 2])
+        XCTAssertEqual(rule.screensChanged([1], main: 1, fullScreen: false), 1)
+        XCTAssertTrue(rule.away)
+        XCTAssertNil(rule.screensChanged([1, 5], main: 1, fullScreen: false), "Another display with a new ID is not the target")
+        XCTAssertEqual(rule.screensChanged([1, 2, 5], main: 1, fullScreen: false), 2)
+        XCTAssertFalse(rule.away)
+        XCTAssertEqual(rule.target, external)
+        XCTAssertNil(rule.screensChanged([], main: nil, fullScreen: false), "No display to fill while none is attached")
+        XCTAssertEqual(rule.screensChanged([1, 2], main: 1, fullScreen: false), 2)
+    }
+
+    func testDisplayReturnIgnoresDockArrangementAndUnrelatedDisplays() {
+        var rule = DisplayReturn()
+        rule.choose(external, screens: [1, 2])
+        XCTAssertNil(rule.screensChanged([1, 2], main: 1, fullScreen: false), "Dock, menu bar or arrangement change")
+        XCTAssertNil(rule.screensChanged([1, 2, 3], main: 1, fullScreen: false))
+        XCTAssertNil(rule.screensChanged([2, 3], main: 2, fullScreen: false), "Primary changed, target still attached")
+        XCTAssertNil(rule.screensChanged([1, 2], main: 1, fullScreen: false))
+        XCTAssertEqual(rule.screensChanged([1], main: 1, fullScreen: false), 1)
+        XCTAssertNil(rule.screensChanged([1, 3], main: 1, fullScreen: false), "No refill while away")
+        XCTAssertNil(rule.screensChanged([1], main: 1, fullScreen: false))
+        XCTAssertTrue(rule.away)
+    }
+
+    func testDisplayReturnRespectsManualDragAndOtherChoice() {
+        var dragged = DisplayReturn()
+        dragged.choose(external, screens: [1, 2])
+        XCTAssertEqual(dragged.screensChanged([1], main: 1, fullScreen: false), 1)
+        dragged.forget()
+        XCTAssertNil(dragged.target)
+        XCTAssertNil(dragged.screensChanged([1, 2], main: 1, fullScreen: false))
+        XCTAssertNil(dragged.screensChanged([1], main: 1, fullScreen: false))
+
+        var other = DisplayReturn()
+        other.choose(external, screens: [1, 2])
+        XCTAssertEqual(other.screensChanged([1], main: 1, fullScreen: false), 1)
+        other.choose(builtIn, screens: [1])
+        XCTAssertFalse(other.away)
+        XCTAssertNil(other.screensChanged([1, 2], main: 1, fullScreen: false), "The old target reconnecting is ignored")
+        XCTAssertEqual(other.screensChanged([2], main: 2, fullScreen: false), 2)
+        XCTAssertEqual(other.screensChanged([1, 2], main: 1, fullScreen: false), 1)
+    }
+
+    func testDisplayReturnNeverMovesInFullScreenOrWithoutChoice() {
+        var none = DisplayReturn()
+        XCTAssertNil(none.screensChanged([1, 2], main: 1, fullScreen: false))
+        XCTAssertNil(none.screensChanged([1], main: 1, fullScreen: false))
+        XCTAssertNil(none.target)
+
+        var rule = DisplayReturn()
+        rule.choose(external, screens: [1, 2])
+        XCTAssertNil(rule.screensChanged([1], main: 1, fullScreen: true))
+        XCTAssertTrue(rule.away)
+        XCTAssertNil(rule.screensChanged([1, 2], main: 1, fullScreen: true))
+        XCTAssertFalse(rule.away)
+        XCTAssertEqual(rule.screensChanged([1], main: 1, fullScreen: false), 1)
+        XCTAssertNil(rule.screensChanged([1, 3], main: 1, fullScreen: true))
+        XCTAssertEqual(rule.screensChanged([1, 2, 3], main: 1, fullScreen: false), 2, "Back in a window after full screen")
+    }
+
+    func testDisplayChoicesKeepIDsAndSeparateRepeatedNames() {
+        let choices = DisplayChoice.list([(id: 7, name: "Sample Monitor"), (id: 3, name: "Sample Built-in"), (id: 9, name: "Sample Monitor")])
+        XCTAssertEqual(choices.map(\.id), [7, 3, 9])
+        XCTAssertEqual(choices.map(\.name), ["Sample Monitor (1)", "Sample Built-in", "Sample Monitor (2)"])
+    }
 }

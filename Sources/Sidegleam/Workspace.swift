@@ -9,7 +9,118 @@ struct AppearanceControl {
 
 extension FocusedValues {
     @Entry var appearanceControl: AppearanceControl?
+    @Entry var workspaceSettings: WorkspaceSettingsControl?
 }
+
+/// What Sidegleam > Workspace Settings… (⌘,) opens: the personal workspace's own settings popover. Only the personal
+/// workspace publishes it, so Demo leaves the command disabled and the command never switches spaces.
+struct WorkspaceSettingsControl {
+    let presented: Binding<Bool>
+    let chinese: Bool
+    /// False while a workspace sheet is open, so the popover never tries to appear behind it.
+    let available: Bool
+}
+
+/// Compact settings popover for the personal workspace. Every control writes its binding immediately. Window actions are
+/// closures, so previews pass fixed bindings and fictional display names and never move a window.
+struct WorkspaceSettingsPanel: View {
+    let chinese: Bool
+    @Binding var scheme: ColorScheme?
+    @Binding var accent: Int
+    @Binding var compact: Bool
+    /// Displays in screen order; `moveTo` receives the stable display ID, never an index or name.
+    let displays: [DisplayChoice]
+    let fullScreen: Bool
+    let toggleFullScreen: () -> Void
+    let moveTo: (UInt32) -> Void
+    /// This session's return display (the last one chosen in the menu) and whether it is currently disconnected.
+    let returnTarget: String?
+    let returnAway: Bool
+    let forgetReturn: () -> Void
+    let close: () -> Void
+
+    private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private func name(_ text: String) -> some View {
+        Text(text).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(tr("Workspace Settings", "工作区设置"), systemImage: "slider.horizontal.3").font(.headline)
+                Spacer()
+                Button(tr("Done", "完成"), action: close).keyboardShortcut(.cancelAction)
+            }
+            GroupBox {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        name(tr("Appearance", "外观"))
+                        Picker(tr("Appearance", "外观"), selection: $scheme) {
+                            Text(tr("System", "跟随系统")).tag(nil as ColorScheme?)
+                            Text(tr("Light", "浅色")).tag(Optional(ColorScheme.light))
+                            Text(tr("Dark", "深色")).tag(Optional(ColorScheme.dark))
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    GridRow {
+                        name(tr("Accent", "强调色"))
+                        Picker(tr("Accent", "强调色"), selection: $accent) {
+                            Text(tr("Teal", "青绿")).tag(0)
+                            Text(tr("Indigo", "靛青")).tag(1)
+                            Text(tr("Amber", "琥珀")).tag(2)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    GridRow {
+                        name(tr("Compact navigation", "紧凑导航"))
+                        Toggle(tr("Compact navigation", "紧凑导航"), isOn: $compact).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                    }
+                }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+            } label: { Text(tr("Interface", "界面")).font(.subheadline.weight(.semibold)) }
+            GroupBox {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        name(tr("Full screen", "全屏"))
+                        Button(fullScreen ? tr("Exit full screen", "退出全屏") : tr("Enter full screen", "进入全屏"), action: toggleFullScreen)
+                    }
+                    GridRow {
+                        name(tr("Display", "显示器"))
+                        Menu(tr("Move window to…", "移动窗口到…")) {
+                            ForEach(displays) { display in
+                                Button(display.name) { moveTo(display.id) }
+                            }
+                        }.fixedSize().disabled(fullScreen || displays.isEmpty)
+                    }
+                    GridRow(alignment: .firstTextBaseline) {
+                        name(tr("Return to", "回到"))
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                if let returnTarget {
+                                    Text(returnAway ? tr("\(returnTarget) (disconnected)", "\(returnTarget)（已断开）") : returnTarget)
+                                    Button(tr("Stop", "取消"), action: forgetReturn).controlSize(.small)
+                                } else {
+                                    Text(tr("Not set, macOS decides", "未设置，由 macOS 决定")).foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(tr("This session: if the chosen display disconnects, the window moves to the main display and returns when it reconnects. Drag the window to cancel.",
+                                    "本次会话中，所选屏断开时窗口移到主屏，重连后自动返回。拖动窗口可取消。"))
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if fullScreen {
+                        GridRow {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                            Text(tr("Exit full screen to move the window.", "退出全屏后才能移动窗口。"))
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+            } label: { Text(tr("Window", "窗口")).font(.subheadline.weight(.semibold)) }
+        }
+        .padding(14)
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 
 /// ⌘T follows DeskBoard's fixed order: System → Light → Dark → System.
 enum AppearanceCycle {
@@ -63,6 +174,7 @@ struct PersonalWorkspace: View {
     @Binding var chinese: Bool
     @Binding var scheme: ColorScheme?
     let exit: () -> Void
+    let isPreview: Bool
     @State private var list: Watchlist
 
     init(chinese: Binding<Bool>, scheme: Binding<ColorScheme?>, preview: Watchlist? = nil,
@@ -70,6 +182,7 @@ struct PersonalWorkspace: View {
         _chinese = chinese
         _scheme = scheme
         self.exit = exit
+        self.isPreview = preview != nil
         _list = State(initialValue: preview ?? Watchlist())
         _page = State(initialValue: section)
     }
@@ -79,6 +192,10 @@ struct PersonalWorkspace: View {
     @State private var manual = false
     @State private var page = SectionID.overview
     @State private var screens = NSScreen.screens
+    /// Session-only return display and the window it applies to; never stored.
+    @State private var displayReturn = DisplayReturn()
+    @State private var returnWindow: Int?
+    @State private var showSettings = false
     @AppStorage("sidegleam.accent") private var accent = 0
     @AppStorage("sidegleam.compact") private var compact = false
     @Environment(\.colorScheme) private var effective
@@ -112,7 +229,19 @@ struct PersonalWorkspace: View {
         }
         .background(effective == .dark ? Color(red: 0.041, green: 0.078, blue: 0.09) : Color(red: 0.945, green: 0.955, blue: 0.95))
         .tint(tint)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in screens = NSScreen.screens }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            let current = NSScreen.screens
+            screens = current
+            followDisplays(current)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willMoveNotification)) { note in
+            // Only a user drag posts willMove. macOS relocating the window after a display change and setFrame post
+            // didMove alone, so they never cancel the return display.
+            guard let window = note.object as? NSWindow, window.windowNumber == returnWindow else { return }
+            displayReturn.forget()
+        }
+        .focusedSceneValue(\.workspaceSettings, WorkspaceSettingsControl(presented: $showSettings, chinese: chinese,
+                                                                         available: !isPreview))
         .onChange(of: chinese, initial: true) { _, new in alerts.chinese = new }
         .onChange(of: automatic) { _, enabled in
             if !enabled { list.cancel() }
@@ -137,6 +266,7 @@ struct PersonalWorkspace: View {
         automatic = false
         list.cancel()
         alerts.stopDelivery()
+        displayReturn.forget()
     }
 
     @ViewBuilder private var content: some View {
@@ -153,29 +283,55 @@ struct PersonalWorkspace: View {
     }
 
     private var options: some View {
-        Menu {
-            Picker(tr("Appearance", "外观"), selection: $scheme) {
-                Text(tr("System", "跟随系统")).tag(nil as ColorScheme?)
-                Text(tr("Light", "浅色")).tag(Optional(ColorScheme.light))
-                Text(tr("Dark", "深色")).tag(Optional(ColorScheme.dark))
+        // The sliders button and Sidegleam > Workspace Settings… (⌘,) open this same popover; the shortcut lives only in the
+        // command. `screens` keeps following display changes while it is open.
+        Button { showSettings.toggle() } label: { Image(systemName: "slider.horizontal.3") }
+            .buttonStyle(.plain)
+            .help(tr("Workspace settings", "工作区设置"))
+            .accessibilityLabel(tr("Workspace settings", "工作区设置"))
+            .popover(isPresented: $showSettings, arrowEdge: .bottom) {
+                // One display list per render feeds the menu, the move and the live return label; previews read no screens.
+                let choices: [DisplayChoice] = isPreview ? [] : DisplayChoice.current(screens)
+                WorkspaceSettingsPanel(chinese: chinese, scheme: $scheme,
+                                       accent: $accent, compact: $compact,
+                                       displays: choices,
+                                       fullScreen: NSApp.mainWindow?.styleMask.contains(.fullScreen) == true,
+                                       toggleFullScreen: {
+                                           guard !isPreview, let window = NSApp.mainWindow else { return }
+                                           showSettings = false
+                                           window.toggleFullScreen(nil)
+                                       },
+                                       moveTo: { id in
+                                           guard !isPreview, let window = NSApp.mainWindow, !window.styleMask.contains(.fullScreen),
+                                                 let screen = screens.first(where: { DisplayChoice.id(of: $0) == id }),
+                                                 let choice = choices.first(where: { $0.id == id }) else { return }
+                                           showSettings = false
+                                           window.setFrame(screen.visibleFrame, display: true, animate: true)
+                                           // Recorded after the move, so the move itself can never count as a user drag.
+                                           displayReturn.choose(choice, screens: Set(choices.map(\.id)))
+                                           returnWindow = window.windowNumber
+                                       },
+                                       // Live label by ID while connected (repeated names can reorder); the chosen name only while away.
+                                       returnTarget: isPreview ? nil : displayReturn.target.map { target in
+                                           displayReturn.away ? target.name : choices.first { $0.id == target.id }?.name ?? target.name
+                                       },
+                                       returnAway: displayReturn.away,
+                                       forgetReturn: { displayReturn.forget() },
+                                       close: { showSettings = false })
+                .tint(tint)
             }
-            Picker(tr("Accent", "强调色"), selection: $accent) {
-                Text(tr("Teal", "青绿")).tag(0)
-                Text(tr("Indigo", "靛青")).tag(1)
-                Text(tr("Amber", "琥珀")).tag(2)
-            }
-            Toggle(tr("Compact navigation", "紧凑导航"), isOn: $compact)
-            Divider()
-            Button(tr("Toggle full screen", "切换全屏")) { NSApp.mainWindow?.toggleFullScreen(nil) }
-            Menu(tr("Move window", "移动窗口")) {
-                ForEach(screens.indices, id: \.self) { i in
-                    Button(screens[i].localizedName) {
-                        guard screens.indices.contains(i), let window = NSApp.mainWindow else { return }
-                        window.setFrame(screens[i].visibleFrame, display: true, animate: true)
-                    }
-                }
-            }.disabled(NSApp.mainWindow?.styleMask.contains(.fullScreen) == true)
-        } label: { Image(systemName: "slider.horizontal.3") }
-        .menuStyle(.borderlessButton).fixedSize().help(tr("Workspace settings", "工作区设置"))
+    }
+
+    /// Applies the session return display after a screen change: fills the main display when it disconnects and the same
+    /// display ID when it reconnects. Frame only: no activation, ordering, full-screen toggle or other windows.
+    private func followDisplays(_ current: [NSScreen]) {
+        guard !isPreview else { return }
+        let window = returnWindow.flatMap { NSApp.window(withWindowNumber: $0) }
+        guard let fill = displayReturn.screensChanged(Set(current.compactMap { DisplayChoice.id(of: $0) }),
+                                                      main: current.first.flatMap { DisplayChoice.id(of: $0) },
+                                                      fullScreen: window?.styleMask.contains(.fullScreen) ?? true),
+              let window, !window.isMiniaturized,
+              let screen = current.first(where: { DisplayChoice.id(of: $0) == fill }) else { return }
+        window.setFrame(screen.visibleFrame, display: true)
     }
 }
