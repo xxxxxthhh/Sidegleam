@@ -603,6 +603,31 @@ final class NewsStore {
         return stops
     }
 
+    struct FeedRetry: Equatable {
+        let warning: FeedWarning
+        let source: NewsSource
+        let count: Int
+        let lastFailure: Date
+    }
+
+    func retryTarget(_ warning: FeedWarning) -> FeedRetry? {
+        let date = now()
+        let day = DayStamp.string(from: warning.time, calendar: calendar)
+        guard loaded, !invalidArchive, storageError == nil, warning.count >= 3,
+              warning.time <= date, calendar.isDate(warning.time, inSameDayAs: date),
+              let source = sources.first(where: { $0.id + "|" + day == warning.id }),
+              let url = try? NewsSource.validatedURL(source.url), url.host == warning.host,
+              let run = state.failures[source.id], run.count >= 3,
+              run.lastFailure >= warning.time, run.lastFailure <= date else { return nil }
+        return FeedRetry(warning: warning, source: source, count: run.count, lastFailure: run.lastFailure)
+    }
+
+    @discardableResult func retryFeed(_ reviewed: FeedRetry) -> Bool {
+        guard personalAccess(), !isRefreshing, retryTarget(reviewed.warning) == reviewed else { return false }
+        refresh(only: reviewed.source.id)
+        return isRefreshing
+    }
+
     /// Manual refresh. Failures keep the last good cache for that source.
     func refresh(only sourceID: String? = nil) { beginRefresh(only: sourceID, scheduled: false) }
 

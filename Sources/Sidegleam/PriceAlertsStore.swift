@@ -514,6 +514,51 @@ struct AlertNotifier: Sendable {
         persist()
     }
 
+    func setNewsAlerts(_ enabled: Bool) {
+        loadIfNeeded()
+        guard !archiveLocked, state.headlines.enabled != enabled else { return }
+        state.headlines.enabled = enabled
+        persist()
+    }
+
+    func checkNews(_ events: [NewsRankedEvent], positions: [Position], now: Date) {
+        loadIfNeeded()
+        guard !archiveLocked, state.headlines.enabled, !state.paused else { return }
+        var next = state.headlines
+        let watched = AlertEvaluator.watchedSymbols(positions, includeWatchOnly: state.includeWatchOnly)
+        next.evaluate(events, watched: watched, now: now)
+        guard next != state.headlines else { return }
+        state.headlines = next
+        persist()
+    }
+
+    func setFeedWarnings(_ enabled: Bool) {
+        loadIfNeeded()
+        guard !archiveLocked, state.feeds.enabled != enabled else { return }
+        state.feeds.enabled = enabled
+        persist()
+    }
+
+    func checkFeeds(_ news: NewsState, now: Date) {
+        loadIfNeeded()
+        guard !archiveLocked, state.feeds.enabled, !state.paused else { return }
+        let day = DayStamp.string(from: now, calendar: calendar)
+        var keys = Set(state.feeds.seen)
+        var additions: [FeedWarning] = []
+        for source in news.sources {
+            guard let run = news.failures[source.id], run.count >= 3, run.lastFailure <= now,
+                  calendar.isDate(run.lastFailure, inSameDayAs: now),
+                  let host = URL(string: source.url)?.host, !host.isEmpty else { continue }
+            let id = source.id + "|" + day
+            guard keys.insert(id).inserted else { continue }
+            additions.append(FeedWarning(id: id, host: host, count: run.count, time: run.lastFailure))
+        }
+        guard !additions.isEmpty else { return }
+        state.feeds.seen = Array((state.feeds.seen + additions.map(\.id)).suffix(AlertState.firedLimit))
+        state.feeds.log = Array((additions + state.feeds.log).sorted { $0.time > $1.time }.prefix(AlertState.logLimit))
+        persist()
+    }
+
     /// Explicit user action only. `nil` marks every category and date read. Otherwise only entries whose
     /// `AlertsView.Entry.id` (category prefix included) is in `ids` change; an empty set changes nothing.
     func markRead(only ids: Set<String>? = nil) {

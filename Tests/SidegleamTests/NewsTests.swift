@@ -482,6 +482,107 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
 
+    func testFeedFailureThresholdCancellationRestartAndRecovery() async throws {
+        let persistence = tempPersistence()
+        let client = ScriptedClient([
+            .success((Data("bad".utf8), 503)), .success((Data(NewsFixtures.xhtmlLogin.utf8), 200)),
+            .failure(URLError(.cancelled)), .success((Data("bad".utf8), 500)),
+            .success((Data(NewsFixtures.rss.utf8), 200))
+        ]).client
+        var news = NewsStore(persistence: persistence, client: client)
+        news.loadIfNeeded()
+        let source = try news.addSource("https://example.com/private/never-copy")
+        let other = try news.addSource("https://example.com/other")
+        let alerts = PriceAlertStore(persistence: .memory, notifier: .none, calendar: .current)
+        alerts.setFeedWarnings(true)
+        for n in [1, 2, 2, 3] {
+            news.refresh(only: source.id)
+            await news.waitForRefresh()
+            XCTAssertEqual(news.state.failures[source.id]?.count, n)
+            XCTAssertNil(news.state.failures[other.id])
+            alerts.checkFeeds(news.state, now: .now)
+            XCTAssertEqual(alerts.state.feeds.log.count, n == 3 ? 1 : 0)
+            news = NewsStore(persistence: persistence, client: client)
+            news.loadIfNeeded()
+        }
+        XCTAssertEqual(alerts.state.feeds.log.first?.host, "example.com")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(alerts.state), as: UTF8.self).contains("never-copy"))
+        news.refresh(only: source.id)
+        await news.waitForRefresh()
+        XCTAssertNil(news.state.failures[source.id])
+        news.apply(.failure(.httpStatus(503)), for: source)
+        XCTAssertEqual(news.state.failures[source.id]?.count, 1)
+        news.removeSource(source.id)
+        news.apply(.failure(.httpStatus(503)), for: source)
+        XCTAssertNil(news.state.failures[source.id])
+    }
+
+    func testFeedWarningRetryUsesOnlyReviewedSourceAndCurrentRun() async throws {
+        let client = ScriptedClient([.success((Data(NewsFixtures.rss.utf8), 200))])
+        let clock = NewsTestClock(Calendar.current.startOfDay(for: Date()) + 36000)
+        let news = NewsStore(persistence: tempPersistence(), client: client.client, now: { clock.now }, personalAccess: { true })
+        news.loadIfNeeded()
+        let first = try news.addSource("https://example.org/a")
+        let second = try news.addSource("https://example.org/b")
+        for source in [first, second] {
+            for _ in 0..<3 { news.apply(.failure(.httpStatus(503)), for: source) }
+        }
+        let alerts = PriceAlertStore(persistence: .memory, notifier: .none, calendar: .current)
+        alerts.setFeedWarnings(true)
+        alerts.checkFeeds(news.state, now: clock.now)
+        let warning = try XCTUnwrap(alerts.state.feeds.log.first { $0.id.hasPrefix(second.id + "|") })
+        let prior = try XCTUnwrap(news.retryTarget(warning))
+        news.apply(.failure(.httpStatus(503)), for: second)
+        XCTAssertFalse(news.retryFeed(prior))
+        XCTAssertEqual(client.requestCount, 0)
+        let retry = try XCTUnwrap(news.retryTarget(warning))
+        XCTAssertTrue(news.retryFeed(retry))
+        XCTAssertFalse(news.retryFeed(retry))
+        await news.waitForRefresh()
+        XCTAssertEqual(client.requests.map { $0.url?.absoluteString }, [second.url])
+        XCTAssertNil(news.retryTarget(warning))
+        XCTAssertEqual(news.state.failures[first.id]?.count, 3)
+        let remaining = try XCTUnwrap(alerts.state.feeds.log.first { $0.id.hasPrefix(first.id + "|") })
+        let target = try XCTUnwrap(news.retryTarget(remaining))
+        clock.set(clock.now + 86400)
+        XCTAssertFalse(news.retryFeed(target))
+        clock.set(clock.now - 86400)
+        news.removeSource(first.id)
+        XCTAssertFalse(news.retryFeed(target))
+        XCTAssertEqual(client.requestCount, 1)
+    }
+
+    func testFeedWarningLocalDayAndPause() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Singapore")!
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-12T15:59:59Z"))
+        let source = NewsSource(id: "a", url: "https://example.org/feed", addedAt: now)
+        var input = NewsState(sources: [source], failures: ["a": FeedFailureRun(count: 3, lastFailure: now)])
+        func open() -> PriceAlertStore { PriceAlertStore(persistence: .file(url), notifier: .none, calendar: cal) }
+        var alerts = open()
+        alerts.checkFeeds(input, now: now)
+        XCTAssertFalse(alerts.hasUnread)
+        alerts.setFeedWarnings(true)
+        alerts.setPaused(true)
+        alerts.checkFeeds(input, now: now)
+        XCTAssertFalse(alerts.hasUnread)
+        alerts.setPaused(false)
+        alerts.checkFeeds(input, now: now)
+        XCTAssertTrue(alerts.hasUnread)
+        alerts.markRead()
+        alerts.clearLog()
+        alerts = open()
+        alerts.checkFeeds(input, now: now)
+        alerts.checkFeeds(input, now: now + 1)
+        XCTAssertTrue(alerts.state.feeds.log.isEmpty)
+        input.failures["a"] = FeedFailureRun(count: 4, lastFailure: now + 1)
+        alerts.checkFeeds(input, now: now + 1)
+        XCTAssertEqual(alerts.state.feeds.log.map(\.count), [4])
+        XCTAssertNil(alerts.delivery)
+    }
+
     func testRankedMemberSaveAndReviewedRemoval() throws {
         let persistence = tempPersistence()
         let store = NewsStore(persistence: persistence, client: ScriptedClient([]).client)
@@ -544,6 +645,42 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), before)
         XCTAssertTrue(archive.remove(original))
         XCTAssertNil(archive.failure)
+    }
+
+    func testNewsAlertReopensAfterIndependentArchiveRoundTrips() throws {
+        let disk = tempPersistence()
+        let alerts = AlertPersistence.file(disk.fileURL.deletingLastPathComponent().appendingPathComponent("alerts.json"))
+        let now = Date(timeIntervalSince1970: 1_796_000_000.875)
+        func ranked(_ id: String, _ published: Date, _ rank: Date = Date(timeIntervalSince1970: 1_796_000_000.875)) -> NewsRankedEvent {
+            let item = NewsItem(id: "one", sourceID: "s", sourceTitle: "Wire", title: "$ABC results",
+                                link: "https://example.org/story", published: published, snippet: "private")
+            return NewsRankedEvent(id: id, batchID: id, title: "Results", importance: .high,
+                                   members: [NewsRankedMember(item: item)], rankedAt: rank, model: "fixture", batchStartedAt: rank)
+        }
+        let original = ranked("one", now - 20)
+        var state = NewsState()
+        state.ranking.events = [original]
+        try disk.save(state)
+        var history = AlertState()
+        history.headlines.enabled = true
+        history.headlines.evaluate([original], watched: ["ABC"], now: now)
+        try alerts.save(history)
+        guard case .loaded(var reopened) = alerts.load() else { return XCTFail("Missing alert archive") }
+        let alert = try XCTUnwrap(reopened.headlines.log.first)
+        let restored = try XCTUnwrap(disk.load().ranking.events.first)
+        XCTAssertNotEqual(alert.time, restored.rankedAt)
+        XCTAssertEqual(alert.destination(in: [restored]), original.id)
+        XCTAssertEqual(alert.destination(in: [original]), original.id)
+        XCTAssertNil(alert.destination(in: [ranked("one", now - 20.25)]))
+        XCTAssertNil(alert.destination(in: [ranked("one", now - 20, now - 1)]))
+        XCTAssertNil(alert.destination(in: [ranked("one", now - 20, now - 0.125)]))
+        let regrouped = ranked("two", try XCTUnwrap(restored.members.first?.published))
+        reopened.headlines.evaluate([regrouped], watched: ["ABC"], now: now)
+        XCTAssertEqual(reopened.headlines.log.count, 1)
+        XCTAssertEqual(reopened.headlines.seenMembers?.count, 1)
+        let next = ranked("three", now - 19)
+        reopened.headlines.evaluate([next], watched: ["ABC"], now: now)
+        XCTAssertEqual(reopened.headlines.log.count, 2)
     }
 
     func testStoryReopensOnlyMatchingSavedGroupsAfterRelaunch() throws {
