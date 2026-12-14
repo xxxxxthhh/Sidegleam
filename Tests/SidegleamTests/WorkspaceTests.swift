@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Sidegleam
 
@@ -53,6 +54,52 @@ final class WorkspaceTests: XCTestCase {
             _ = try await WebClient.live.send(URLRequest(url: URL(string: "https://example.invalid")!))
             XCTFail("Live transport must be closed before switching to Personal")
         } catch { XCTAssertEqual((error as? URLError)?.code, .userAuthenticationRequired) }
+    }
+
+    @MainActor func testEarningsRequestsOnlyOneDailySeriesAndPreservesResume() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = QuoteProbe()
+        let transport = WebClient { try await probe.respond($0) }
+        let list = Watchlist(file: file, client: transport, key: { "test" })
+        try list.replace([Position(symbol: "AAPL", shares: 0), Position(symbol: "MSFT", shares: 0)])
+        await list.refresh(authorized: true)
+        XCTAssertEqual(list.status, .rateLimited)
+        let blocked = await list.refreshDaily("AAPL", authorized: true)
+        XCTAssertEqual(blocked, .rateLimited)
+        let single = QuoteProbe()
+        let now = EarningsMoment(day: "2026-10-20", time: "17:15", zone: "America/New_York").instant!
+        let afterCooldown = max(now, Date() + 180)
+        let next = Watchlist(file: file, client: WebClient { request in
+            let fields = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(fields.first { $0.name == "interval" }?.value, "1day")
+            XCTAssertFalse(fields.contains { $0.name == "prepost" })
+            return try await single.respond(request)
+        }, clock: { afterCooldown }, key: { "test" })
+        next.configure(RefreshOptions(regular: true, extended: true, night: .overnight))
+        let success = await next.refreshDaily("AAPL", authorized: true)
+        XCTAssertEqual(success, .saved)
+        let requested = await single.symbols
+        XCTAssertEqual(requested, ["AAPL"])
+        let resumed = Watchlist(file: file, client: transport, clock: { afterCooldown + 120 }, key: { "test" })
+        XCTAssertEqual(resumed.quotes["AAPL"]?.fetchedAt.timeIntervalSince1970 ?? 0, afterCooldown.timeIntervalSince1970, accuracy: 1)
+        await resumed.refresh(authorized: true)
+        let order = await probe.symbols
+        XCTAssertEqual(order, ["AAPL", "MSFT", "MSFT"])
+    }
+
+    @MainActor func testEarningsDailyRejectsUnauthorizedMissingAndCancelledReads() async throws {
+        let probe = QuoteProbe()
+        let list = Watchlist(file: nil, client: WebClient { try await probe.respond($0) }, key: { XCTFail("Unexpected credential read"); return nil })
+        try list.replace([Position(symbol: "AAPL", shares: 0)])
+        _ = await list.refreshDaily("AAPL", authorized: false)
+        _ = await list.refreshDaily("MSFT", authorized: true)
+        let job = Task { @MainActor in await list.refreshDaily("AAPL", authorized: true) }
+        job.cancel()
+        let result = await job.value
+        XCTAssertEqual(result, .idle)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 0)
     }
 
     @MainActor func testWatchlistRefreshPagesAndUnavailableStates() async throws {
