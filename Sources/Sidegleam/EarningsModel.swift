@@ -907,6 +907,40 @@ final class EarningsStore {
     }
 
     @discardableResult
+    func addUndated(_ symbol: String) -> Bool {
+        guard EarningsCodec.cleanSymbol(symbol) == symbol, months[symbol] == nil else { return false }
+        var next = months
+        next[symbol] = EarningsCodec.unknownMonth
+        return commit(events, months: next) && !storageFailed
+    }
+
+    @discardableResult
+    func setMonth(_ month: String?, symbol: String) -> Bool {
+        guard EarningsCodec.cleanSymbol(symbol) == symbol, month.map(EarningsCodec.validMonth) ?? true else { return false }
+        var next = months
+        next[symbol] = month
+        return commit(events, months: next) && !storageFailed
+    }
+
+    @discardableResult
+    func recordCheck(_ reviewed: EarningsEvent, at date: Date?) -> Bool {
+        guard !storageFailed, reviewed.hasReleaseDay, reviewed.source != .sample,
+              let index = events.firstIndex(of: reviewed) else { return false }
+        var candidate = events
+        candidate[index].checkedAt = date
+        return commit(candidate, requireWrite: true, evidenceOnly: true) && !storageFailed
+    }
+
+    func resolveMonth(_ month: String, symbol: String, day: String, now: Date) -> Bool {
+        guard months[symbol] == month, month == EarningsCodec.unknownMonth || day.hasPrefix(month + "-"), EarningsDay.date(day) != nil else { return false }
+        let event = EarningsEvent(symbol: symbol, day: day, updatedAt: now)
+        guard self.event(id: event.id) == nil else { return false }
+        var next = months
+        next[symbol] = nil
+        return commit(EarningsMath.sorted(events + [event]), months: next) && !storageFailed
+    }
+
+    @discardableResult
     func merge(_ incoming: [EarningsEvent], currencyOmitted: Set<String> = [], now: Date = Date()) -> EarningsMergeSummary {
         let clean = incoming.compactMap(EarningsCodec.normalized)
         let result = EarningsMath.merge(existing: events, incoming: clean, currencyOmitted: currencyOmitted)
