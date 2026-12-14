@@ -229,6 +229,139 @@ final class NewsStoreTests: XCTestCase {
         return NewsPersistence(fileURL: dir.appendingPathComponent("news.json"))
     }
 
+    private func dailyFixture(_ scripted: ScriptedClient, empty: Bool = false, allowed: Bool = true) throws -> (NewsStore, DailyOverviewPlan) {
+        let persistence = tempPersistence()
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let settings = NewsAISettings(enabled: true)
+        var state = NewsState(ai: settings)
+        let article = NewsItem(id: "first", sourceID: "s", sourceTitle: "Desk", title: "Original", link: nil, published: now, snippet: "SECRET_SNIPPET")
+        state.cache["s"] = NewsFeedSnapshot(title: "Desk", items: [article], fetchedAt: now)
+        if !empty {
+            state.ranking.events = [NewsRankedEvent(id: "e", batchID: "b", title: "Ranked title", importance: .high,
+                members: [NewsRankedMember(item: article)], rankedAt: now, model: "demo")]
+        }
+        try persistence.save(state)
+        let store = NewsStore(persistence: persistence, client: scripted.client, now: { now }, personalAccess: { allowed }, readKey: { _ in "fixture-key" })
+        store.loadIfNeeded()
+        return (store, DailyOverviewPlan(settings: settings, hour: 8, chinese: false))
+    }
+
+    func testOfflineSavedBriefRequiresOriginalEventMetadata() throws {
+        let disk = tempPersistence()
+        let stamp = Date(timeIntervalSince1970: 1_796_000_000.25)
+        func event(_ suffix: String) -> NewsRankedEvent {
+            let item = NewsItem(id: "one", sourceID: "s", sourceTitle: "Wire", title: "Report",
+                                link: "https://example.org/" + suffix, published: stamp, snippet: "private")
+            return NewsRankedEvent(id: "e", batchID: "batch", title: "Group", importance: .high,
+                                   members: [NewsRankedMember(item: item)], rankedAt: stamp, model: "fixture")
+        }
+        let archive = NewsOverviewArchive(newsURL: disk.fileURL, briefs: true)
+        let original = event("original"), other = event("replacement")
+        func request(_ event: NewsRankedEvent) throws -> NewsSummaryRequest {
+            try XCTUnwrap(NewsEventBrief(event: event, settings: NewsAISettings(enabled: true), chinese: false, cached: { _ in nil }).request())
+        }
+        let a = try request(original), b = try request(other)
+        XCTAssertEqual(a.body, b.body)
+        XCTAssertNotEqual(a, b)
+        XCTAssertFalse(a.bodyPreview.contains("example.org"))
+        XCTAssertFalse(archive.saveBrief("mismatch", request: a, event: other))
+        XCTAssertTrue(archive.saveBrief("legacy", request: a, at: stamp))
+        XCTAssertNil(archive.matchingBrief(for: original))
+        XCTAssertTrue(archive.saveBrief("original text", request: a, event: original, at: stamp + 1))
+        XCTAssertTrue(archive.saveBrief("other text", request: b, event: other, at: stamp + 2))
+        var state = NewsState()
+        state.ranking.events = [original]
+        try disk.save(state)
+        let restored = try XCTUnwrap(disk.load().ranking.events.first)
+        let reopened = NewsOverviewArchive(newsURL: disk.fileURL, briefs: true)
+        reopened.reload()
+        let matched = try XCTUnwrap(reopened.matchingBrief(for: restored))
+        XCTAssertEqual(matched.text, "original text")
+        XCTAssertEqual(reopened.matchingBrief(for: other)?.text, "other text")
+        XCTAssertTrue(reopened.remove(matched))
+        XCTAssertNil(reopened.matchingBrief(for: restored))
+        XCTAssertEqual(reopened.entries.count, 2)
+    }
+
+    func testEventBriefSaveRequiresMatchingOneTimeChoiceAndCurrentInputs() throws {
+        let client = ScriptedClient([])
+        let (store, _) = try dailyFixture(client)
+        let event = try XCTUnwrap(store.event(id: "e"))
+        let brief = NewsEventBrief(event: event, settings: store.aiSettings, chinese: false, cached: { store.item(id: $0) })
+        let request = try XCTUnwrap(brief.request())
+        let done = NewsSummaryController.Phase.done(itemID: event.id, text: "Saved once")
+        var choice = BriefSaveChoice()
+        XCTAssertNil(choice.consume(done, submitted: request, eventID: event.id))
+        choice.enabled = true
+        XCTAssertNil(choice.consume(.sending(request), submitted: request, eventID: event.id))
+        XCTAssertNil(choice.consume(done, submitted: request, eventID: "other"))
+        let text = try XCTUnwrap(choice.consume(done, submitted: request, eventID: event.id))
+        XCTAssertNil(choice.consume(done, submitted: request, eventID: event.id))
+        XCTAssertTrue(store.saveEventBrief(text, request: request, articles: .init(), chinese: false))
+        XCTAssertFalse(store.saveEventBrief("wrong language", request: request, articles: .init(), chinese: true))
+        XCTAssertFalse(store.saveEventBrief(String(repeating: "x", count: 16385), request: request, articles: .init(), chinese: false))
+        XCTAssertTrue(store.saveEventBrief(text, request: request, articles: .init(), chinese: false))
+        store.updateAISettings(NewsAISettings(enabled: true, model: "changed"))
+        XCTAssertFalse(store.saveEventBrief("changed", request: request, articles: .init(), chinese: false))
+        store.briefArchive.reload()
+        XCTAssertEqual(store.briefArchive.entries.map(\.text), [text])
+        XCTAssertEqual(store.briefArchive.entries.first?.evidence, NewsBriefEvidence(brief.reports))
+        let (denied, _) = try dailyFixture(client, allowed: false)
+        XCTAssertFalse(denied.saveEventBrief(text, request: request, articles: .init(), chinese: false))
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    func testBriefSearchRequiresReviewedOfficialEndpointAndValidCitations() async throws {
+        let data = Data(#"{"choices":[{"message":{"content":"增长 8% [1]","annotations":[{"type":"url_citation","url_citation":{"start_index":6,"end_index":9,"url":"https://example.org/news"}},{"type":"url_citation","url_citation":{"start_index":0,"end_index":2,"url":"file:///private"}},{"type":"url_citation","url_citation":{"start_index":2,"end_index":999,"url":"https://example.org/other"}}]}}]}"#.utf8)
+        let client = ScriptedClient([.success((data, 200))])
+        let (store, plan) = try dailyFixture(client)
+        let event = try XCTUnwrap(store.event(id: "e"))
+        let input = NewsEventBrief(event: event, settings: plan.settings, chinese: true, cached: { store.item(id: $0) })
+        let search = try XCTUnwrap(NewsBriefSearch(input))
+        XCTAssertTrue(search.request.bodyPreview.contains("web_search_options"))
+        XCTAssertFalse(search.request.bodyPreview.contains("temperature"))
+        XCTAssertFalse(try XCTUnwrap(input.request()).bodyPreview.contains("web_search_options"))
+        var other = plan.settings
+        other.endpoint = "https://example.org/chat"
+        XCTAssertNil(NewsBriefSearch(NewsEventBrief(event: event, settings: other, chinese: true, cached: { _ in nil })))
+        var articles = NewsArticleSelection()
+        _ = articles.attach(NewsArticle(basis: .plain, text: String(repeating: "x", count: 300)), to: "first")
+        XCTAssertNil(NewsBriefSearch(NewsEventBrief(event: event, settings: plan.settings, chinese: true, articles: articles, cached: { _ in nil })))
+        let missing = try? await store.searchBrief(search, current: nil)
+        XCTAssertNil(missing)
+        XCTAssertEqual(client.requestCount, 0)
+        let result = try await store.searchBrief(search, current: input)
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertEqual(client.requests.first?.httpBody, search.request.body)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.text.runs.compactMap(\.link).first?.absoluteString, "https://example.org/news")
+        let plain = try NewsBriefSearch.Result(Data(#"{"choices":[{"message":{"content":"[1]"}}]}"#.utf8), status: 200)
+        XCTAssertEqual(plain.count, 0)
+        let unicode = Data(#"{"choices":[{"message":{"content":"e\u0301 [1]","annotations":[{"type":"url_citation","url_citation":{"start_index":3,"end_index":6,"url":"https://example.org/a"}}]}}]}"#.utf8)
+        let annotated = try NewsBriefSearch.Result(unicode, status: 200)
+        XCTAssertEqual(annotated.count, 1)
+        XCTAssertEqual(String(annotated.text.characters), "é [1] [example.org]")
+        XCTAssertTrue(store.briefArchive.entries.isEmpty)
+        XCTAssertFalse(store.saveSearchBrief(result, search: search, current: nil))
+        let spaced = NewsBriefSearch.Result(source: "  e\u{301} [1]\n", notes: [.init(start_index: 5, end_index: 8, url: "https://example.org/a")])
+        XCTAssertTrue(store.saveSearchBrief(spaced, search: search, current: input))
+        XCTAssertTrue(store.saveSearchBrief(spaced, search: search, current: input))
+        store.briefArchive.reload()
+        XCTAssertEqual(store.briefArchive.entries.count, 1)
+        let row = try XCTUnwrap(store.briefArchive.entries.first)
+        XCTAssertEqual(row.text, spaced.source)
+        let restored = NewsBriefSearch.Result(source: row.text, notes: try XCTUnwrap(row.searchCitations))
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored.text, spaced.text)
+        let revised = NewsBriefSearch.Result(source: spaced.source, notes: [.init(start_index: 5, end_index: 8, url: "https://example.org/b")])
+        XCTAssertTrue(store.saveSearchBrief(revised, search: search, current: input))
+        XCTAssertTrue(store.saveSearchBrief(plain, search: search, current: input))
+        store.briefArchive.reload()
+        XCTAssertEqual(store.briefArchive.entries.count, 3)
+        XCTAssertEqual(store.briefArchive.entries.first?.searchCitations, [])
+        XCTAssertEqual(client.requestCount, 1)
+    }
+
     func testNothingIsReadOrFetchedBeforeExplicitActions() {
         let scripted = ScriptedClient([])
         let persistence = tempPersistence()
@@ -566,6 +699,73 @@ final class NewsSummaryTests: XCTestCase {
         let text = try await request.send(apiKey: "test-key", client: scripted.client)
         XCTAssertEqual(text, "Done")
         XCTAssertEqual(scripted.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
+    }
+
+    @MainActor
+    func testEventBriefUsesMatchingReportsAndRejectsChangedInput() async throws {
+        let scripted = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Brief"}}]}"#.utf8), 200))])
+        let controller = NewsSummaryController(client: scripted.client, readKey: { _ in "test-key" })
+        let other = NewsItem(id: "two", sourceID: "wire", sourceTitle: "Second wire", title: "Other title", link: nil,
+                             published: nil, snippet: String(repeating: "文", count: 1200) + "TAIL")
+        let event = NewsRankedEvent(id: "event-id", batchID: "b", title: "MODEL_TITLE", importance: .medium,
+                                    members: [item, other].map(NewsRankedMember.init), rankedAt: .now, model: "mock")
+        func brief(_ cache: [String: NewsItem], enabled: Bool = true) -> NewsEventBrief {
+            NewsEventBrief(event: event, settings: NewsAISettings(enabled: enabled), chinese: false, cached: { cache[$0] })
+        }
+        let full = brief([item.id: item, other.id: other])
+        XCTAssertEqual(full.excerptCount, 2)
+        XCTAssertEqual(full.reports.last?.excerpt?.count, 1200)
+        let changed = NewsItem(id: item.id, sourceID: item.sourceID, sourceTitle: item.sourceTitle, title: "Changed",
+                               link: item.link, published: item.published, snippet: "REPLACEMENT")
+        let limited = brief([item.id: changed])
+        XCTAssertEqual(limited.excerptCount, 0)
+        XCTAssertNil(try brief([:], enabled: false).request())
+        let titles = try XCTUnwrap(limited.request()).bodyPreview
+        XCTAssertTrue(titles.contains("Rates & markets") && titles.contains("Other title"))
+        XCTAssertFalse(titles.contains("REPLACEMENT"))
+        let request = try XCTUnwrap(full.request())
+        XCTAssertTrue(request.bodyPreview.contains("First paragraph.") && request.bodyPreview.contains("Second wire"))
+        for excluded in ["example.com", "event-id", "MODEL_TITLE", "TAIL"] { XCTAssertFalse(request.bodyPreview.contains(excluded)) }
+        controller.phase = .preview(request)
+        controller.sendBrief(request, current: limited, chinese: false)
+        guard case .failed = controller.phase else { return XCTFail("changed cache accepted") }
+        XCTAssertEqual(scripted.requestCount, 0)
+        controller.phase = .preview(request)
+        for _ in 0..<2 { controller.sendBrief(request, current: full, chinese: false) }
+        for _ in 0..<50 where controller.phase == .sending(request) { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(controller.phase, .done(itemID: event.id, text: "Brief"))
+        XCTAssertEqual(scripted.requestCount, 1)
+        XCTAssertEqual(scripted.requests.first?.httpBody, request.body)
+    }
+
+    @MainActor
+    func testOverviewRequiresUnchangedPreviewAndSendsOnce() async throws {
+        let scripted = ScriptedClient([.success((Data(#"{"choices":[{"message":{"content":"Done"}}]}"#.utf8), 200))])
+        let controller = NewsSummaryController(client: scripted.client, readKey: { _ in "test-key" })
+        let now = Date()
+        let event = NewsRankedEvent(id: "e", batchID: "b", title: "Report", importance: .high,
+                                    members: [NewsRankedMember(item: item)], rankedAt: now, model: "mock")
+        let settings = NewsAISettings(enabled: true)
+        let reviewed = NewsOverview(events: [event], settings: settings, chinese: false, now: now)
+        let enriched = NewsOverview(events: [event], settings: settings, chinese: false, now: now, includeSnippets: true, cached: { _ in self.item })
+        let enrichedRequest = try XCTUnwrap(enriched.request())
+        controller.phase = .preview(enrichedRequest)
+        let evicted = NewsOverview(events: [event], settings: settings, chinese: false, now: now, includeSnippets: true)
+        controller.sendOverview(enrichedRequest, reviewed: enriched, current: evicted)
+        guard case .failed = controller.phase else { return XCTFail("evicted excerpt accepted") }
+        XCTAssertEqual(scripted.requestCount, 0)
+        let expired = NewsOverview(events: [event], settings: settings, chinese: false, now: now + 86401)
+        let request = try XCTUnwrap(reviewed.request())
+        controller.phase = .preview(request)
+        controller.sendOverview(request, reviewed: reviewed, current: expired)
+        guard case .failed = controller.phase else { return XCTFail("expired preview accepted") }
+        XCTAssertEqual(scripted.requestCount, 0)
+        controller.phase = .preview(request)
+        for _ in 0..<2 { controller.sendOverview(request, reviewed: reviewed, current: reviewed) }
+        for _ in 0..<50 where controller.phase == .sending(request) { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(controller.phase, .done(itemID: request.itemID, text: "Done"))
+        XCTAssertEqual(scripted.requestCount, 1)
+        XCTAssertEqual(scripted.requests.first?.httpBody, request.body)
     }
 
     @MainActor

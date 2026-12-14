@@ -45,6 +45,8 @@ enum NewsSourceStatus: Equatable, Sendable {
 @MainActor
 @Observable
 final class NewsStore {
+    let overviewArchive: NewsOverviewArchive
+    let briefArchive: NewsOverviewArchive
     let savedEvents: NewsSavedEvents
     @ObservationIgnored private let personalAccess: @MainActor () -> Bool
     private(set) var state = NewsState()
@@ -313,6 +315,8 @@ final class NewsStore {
         self.personalAccess = personalAccess
         self.persistence = persistence
         savedEvents = NewsSavedEvents(newsURL: persistence.fileURL)
+        overviewArchive = NewsOverviewArchive(newsURL: persistence.fileURL)
+        briefArchive = NewsOverviewArchive(newsURL: persistence.fileURL, briefs: true)
         self.client = client
         self.now = now
         self.calendar = calendar
@@ -367,6 +371,7 @@ final class NewsStore {
         let loadedItems = candidates
         state.ranking.reconcileIdentities(loadedItems)
         recoverJournal()
+        overviewArchive.reload()
     }
 
     /// A failed load may only be retried by reading an existing, repaired file.
@@ -427,6 +432,36 @@ final class NewsStore {
     func toggleSaved(_ item: NewsItem) {
         if let prior = savedItem(NewsRankedMember(item: item)) { _ = removeSaved(prior) }
         else { saveStory(NewsRankedMember(item: item)) }
+    }
+
+    @discardableResult
+    func saveEventBrief(_ text: String, request: NewsSummaryRequest, articles: NewsArticleSelection, chinese: Bool) -> Bool {
+        guard personalAccess(), loaded, !invalidArchive, let event = event(id: request.itemID) else { return false }
+        let latest = NewsEventBrief(event: event, settings: aiSettings, chinese: chinese, articles: articles,
+                                    cached: { item(id: $0) })
+        guard (try? latest.request()) == request else { return false }
+        return briefArchive.saveBrief(text, request: request, event: event, evidence: NewsBriefEvidence(latest.reports))
+    }
+
+    func searchBrief(_ search: NewsBriefSearch, current: NewsEventBrief?) async throws -> NewsBriefSearch.Result {
+        try Task.checkCancellation()
+        guard personalAccess(), current == search.reviewed, aiSettings == search.reviewed.settings,
+              event(id: search.request.itemID) != nil,
+              let key = try readKey(search.request.endpoint)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            throw NewsSummaryError.missingKey
+        }
+        let (data, response) = try await client.send(search.request.urlRequest(apiKey: key))
+        try Task.checkCancellation()
+        guard personalAccess(), response.url == search.request.endpoint, aiSettings == search.reviewed.settings else { throw NewsSummaryError.invalidReply }
+        return try NewsBriefSearch.Result(data, status: response.statusCode)
+    }
+
+    func saveSearchBrief(_ result: NewsBriefSearch.Result, search: NewsBriefSearch, current: NewsEventBrief?) -> Bool {
+        guard personalAccess(), loaded, !invalidArchive, current == search.reviewed,
+              aiSettings == search.reviewed.settings, let event = event(id: search.request.itemID),
+              event.snapshotDigest == search.reviewed.eventDigest else { return false }
+        return briefArchive.saveBrief(result.source, request: search.request, event: event, evidence: NewsBriefEvidence(search.reviewed.reports),
+                                      searchCitations: result.citations)
     }
 
     func overviewController() -> NewsSummaryController {

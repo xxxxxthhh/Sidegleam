@@ -8,6 +8,7 @@ struct NewsSummaryRequest: Sendable, Equatable {
     let model: String
     let itemID: String
     let body: Data
+    var eventDigest: Data? = nil // Local review identity, excluded from the HTTP body.
 
     /// The exact JSON body that will be sent, as shown to the user.
     var bodyPreview: String { String(decoding: body, as: UTF8.self) }
@@ -25,12 +26,16 @@ struct NewsSummaryRequest: Sendable, Equatable {
             story += "\nPublished: \(ISO8601DateFormatter().string(from: published))"
         }
         story += "\nSnippet: \(item.snippet)"
+        return try encoded(endpoint: endpoint, model: model, itemID: item.id, instruction: instruction, story: story)
+    }
+
+    static func encoded(endpoint: URL, model: String, itemID: String, instruction: String, story: String, search: Bool = false) throws -> Self {
         let payload = Payload(model: model, messages: [.init(role: "system", content: instruction),
                                                        .init(role: "user", content: story)],
-                              temperature: 0.2)
+                              temperature: search ? nil : 0.2, web_search_options: search ? [:] : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return NewsSummaryRequest(endpoint: endpoint, model: model, itemID: item.id, body: try encoder.encode(payload))
+        return NewsSummaryRequest(endpoint: endpoint, model: model, itemID: itemID, body: try encoder.encode(payload))
     }
 
     func urlRequest(apiKey: String) -> URLRequest {
@@ -78,7 +83,8 @@ struct NewsSummaryRequest: Sendable, Equatable {
         struct Message: Encodable { let role: String; let content: String }
         let model: String
         let messages: [Message]
-        let temperature: Double
+        let temperature: Double?
+        let web_search_options: [String: String]?
     }
 
     private struct Reply: Decodable {

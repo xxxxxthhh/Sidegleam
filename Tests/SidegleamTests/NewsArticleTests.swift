@@ -84,6 +84,45 @@ struct NewsArticleTests {
         #expect(cancelled == nil)
     }
 
+    @Test func briefEvidenceBoundariesAndHeadlinePrivacy() throws {
+        func report(_ article: Int, _ feed: Int, _ basis: NewsArticle.Basis = .paragraphs) -> NewsEventBrief.Report {
+            .init(title: "Headline", source: "Desk", published: nil, excerpt: String(repeating: "a", count: feed),
+                  pasted: String(repeating: "文", count: article), pastedBasis: basis)
+        }
+        let limited = NewsBriefEvidence([report(299, 59)])
+        #expect(limited.needsReview && limited.level == .limited)
+        let feed = NewsBriefEvidence([report(500, 60, .description)])
+        #expect(feed.article == 0 && feed.descriptions == 1 && feed.level == .feed && feed.needsReview)
+        let full = NewsBriefEvidence([report(150, 0), report(150, 0)])
+        #expect(full.level == .article && !full.needsReview)
+        let member = NewsRankedMember(item: NewsItem(id: "private", sourceID: "s", sourceTitle: "Desk", title: " A+B & C? #1\n 中文 ",
+                                                    link: "https://example.org", published: nil, snippet: "hidden"))
+        let search = try #require(NewsHeadlineSearch(member))
+        let parts = try #require(URLComponents(url: search.url, resolvingAgainstBaseURL: false))
+        #expect(parts.scheme == "https" && parts.host == "duckduckgo.com" && parts.fragment == nil)
+        #expect(parts.queryItems == [URLQueryItem(name: "q", value: "A+B & C? #1 中文")])
+        #expect(search.url.absoluteString.contains("%2B"))
+    }
+
+    @Test func chineseBriefPreservesReferencesAndFigures() throws {
+        let fence = String(repeating: "`", count: 3)
+        let source = fence + "markdown\n\n  •  财报: 1,400 万, 增长 8%; 时间: 10:30。\n* 股票: NASDAQ:AAPL\n链接: https://example.org/a,b;c\n" + fence
+        let raw = AttributedString(source)
+        let formatted = NewsBriefDisplay.formatted(raw, chinese: true)
+        #expect(String(formatted.characters) == "- 财报：1,400 万，增长 8%；时间：10:30。\n- 股票：NASDAQ:AAPL\n链接: https://example.org/a,b;c")
+        #expect(NewsBriefDisplay.formatted(raw, chinese: false) == raw)
+        #expect(NewsBriefDisplay.formatted(formatted, chinese: true) == formatted)
+        let title = "• 新闻: 业绩, 上升 "
+        let offset = title.unicodeScalars.count
+        let result = NewsBriefSearch.Result(source: title + "[1]", notes: [.init(start_index: offset, end_index: offset + 3, url: "https://example.org/a,b")])
+        let linked = NewsBriefDisplay.formatted(result.text, chinese: true)
+        #expect(String(linked.characters) == "- 新闻：业绩，上升 [1] [example.org]")
+        let run = try #require(linked.runs.first(where: { $0.link != nil }))
+        #expect(run.link?.absoluteString == "https://example.org/a,b")
+        #expect(String(linked[run.range].characters) == "[1] [example.org]")
+        #expect(result.source == title + "[1]")
+    }
+
     @Test func paragraphsAndMetadata() throws {
         let text = String(repeating: "Quarterly results were published. ", count: 4)
         let html = "<html><body><nav><p>BAD \(text)</p></nav><article><p>\(text)</p><p>\(text)</p><aside><p>BAD \(text)</p></aside></article></body></html>"
@@ -98,5 +137,27 @@ struct NewsArticleTests {
         #expect(NewsArticle.extract("<!ENTITY test SYSTEM 'file:///no'><p>\(text)</p>", html: true) == nil)
         #expect(NewsArticle.extract(String(repeating: "x", count: 400001), html: false) == nil)
         #expect(NewsArticle.extract("short", html: false) == nil)
+    }
+
+    @Test func attachmentLimitsAndRequestIdentity() throws {
+        var selection = NewsArticleSelection()
+        let long = try #require(NewsArticle.extract(String(repeating: "文", count: 2100), html: false))
+        let small = try #require(NewsArticle.extract(String(repeating: "A", count: 500), html: false))
+        let a = selection.attach(small, to: "first")
+        let b = selection.attach(long, to: "second")
+        let c = selection.attach(long, to: "third")
+        let d = selection.attach(small, to: "fourth")
+        #expect(a && b && c && !d && selection.count == 4000)
+        #expect(selection.items["third"]?.text.count == 1500)
+        let item = NewsItem(id: "first", sourceID: "s", sourceTitle: "Desk", title: "Story", link: nil, published: nil, snippet: "")
+        let event = NewsRankedEvent(id: "event", batchID: "b", title: "Ranked", importance: .high, members: [NewsRankedMember(item: item)], rankedAt: .now, model: "demo")
+        func request() throws -> NewsSummaryRequest? {
+            try NewsEventBrief(event: event, settings: NewsAISettings(enabled: true), chinese: true, articles: selection, cached: { _ in nil }).request()
+        }
+        let before = try request()
+        #expect(before?.bodyPreview.contains(small.text) == true && before?.bodyPreview.contains("文文文") == false)
+        selection.remove("first")
+        let after = try request()
+        #expect(before != after && after?.bodyPreview.contains("pasted") == false)
     }
 }
