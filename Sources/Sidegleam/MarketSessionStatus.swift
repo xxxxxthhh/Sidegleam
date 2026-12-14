@@ -350,3 +350,110 @@ enum MarketCity: Hashable, Sendable {
         }
     }
 }
+
+/// City and session for each priced, scheduled row of one Markets board, built with the board at its 30-second instant.
+/// One `MarketSessionStatus` per city and extended-hours capability serves every row of that market, so a long list costs
+/// one schedule lookup per market. The label is the exchange timetable, not a quote: rows without a price, pairs,
+/// futures, FX codes and unknown zones get none, and an extended segment without that segment's valid quote reads as
+/// the regular-session state.
+struct MarketSessionLabels {
+    struct Entry: Equatable {
+        let city: String
+        /// City and compact phase: "New York · Open", "香港 · 午休".
+        let row: String
+        let inline: String
+        /// The row text with its caveats, for the tooltip and VoiceOver.
+        let help: String
+    }
+
+    private struct Market: Hashable {
+        let city: MarketCity
+        let extended: Bool
+    }
+
+    let entries: [String: Entry]
+    /// True when the labelled rows span two or more cities; only then does the list repeat the label on each row.
+    let mixed: Bool
+
+    init(_ positions: [Position], quotes: [String: QuoteHistory], marks: [String: MarketMark], now: Date, chinese: Bool) {
+        let tr = { (en: String, zh: String) in chinese ? zh : en }
+        var statuses: [Market: MarketSessionStatus] = [:]
+        var entries: [String: Entry] = [:]
+        var cities = Set<MarketCity>()
+        for p in positions where entries[p.symbol] == nil {
+            guard let mark = marks[p.symbol], let q = quotes[p.symbol], q.symbol == p.symbol, let city = MarketCity(q) else { continue }
+            let market = Market(city: city, extended: q.supportsExtended)
+            let status = statuses[market] ?? MarketSessionStatus(q, at: now)
+            statuses[market] = status
+            guard let phase = status.compact(at: now, chinese: chinese, live: mark.phase) else { continue }
+            cities.insert(city)
+            let name = city.name(chinese: chinese)
+            let row = name + " · " + phase.text
+            var notes = [tr("Exchange timetable, not a live quote.", "按交易所时间表，不代表实时报价。")]
+            if phase.noExtendedQuote {
+                notes.insert(tr("Extended session by the timetable, but no valid extended-hours quote: the price shown is not an extended-hours trade.",
+                                "按时间表处于延长时段，但无有效延长时段报价，所示价格不是延长时段成交。"), at: 0)
+            }
+            if status.estimated {
+                notes.append(tr("Estimated from weekdays: no verified holiday calendar.", "预计：按工作日推算，无已核对的假期日历。"))
+            }
+            // Regular and extended ticks already have a phase badge below the position.
+            let repeatsBadge = mark.phase != nil && !status.estimated && !phase.noExtendedQuote
+                && [.regular, .preMarket, .afterHours, .overnight].contains(status.kind)
+            entries[p.symbol] = Entry(city: name, row: row, inline: repeatsBadge ? name : row, help: row + tr(". ", "。") + notes.joined(separator: " "))
+        }
+        self.entries = entries
+        mixed = cities.count > 1
+    }
+}
+
+/// The live session status beside the Markets chart controls. Only this label redraws every second (its own
+/// `TimelineView`); the chart, quote and requests keep their own cadence. The status always reflects the current
+/// instant, never a selected replay. `previewTime` renders a fixed instant without a timeline.
+struct MarketSessionClock: View {
+    let history: QuoteHistory
+    let chinese: Bool
+    var previewTime: Date? = nil
+    var local: TimeZone = .current
+
+    var body: some View {
+        if let previewTime {
+            label(at: previewTime)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { context in label(at: context.date) }
+        }
+    }
+
+    private func label(at now: Date) -> some View {
+        let status = MarketSessionStatus(history, at: now)
+        let pair = history.pairLabel(chinese: chinese)
+        let detail = status.detail(at: now, chinese: chinese, local: local, pairLabel: pair)
+        return Text(status.text(at: now, chinese: chinese, pairLabel: pair))
+            .monospacedDigit().foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
+            .help(detail).accessibilityLabel(detail)
+    }
+}
+
+/// Session status and chart controls on one line when both fit at their ideal widths, otherwise the status on its own
+/// line above right-aligned controls, so neither is squeezed at narrow widths such as a 1100-point window.
+struct MarketSessionRow<Controls: View>: View {
+    let status: MarketSessionClock
+    @ViewBuilder let controls: Controls
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                status.fixedSize()
+                Spacer(minLength: 8)
+                controls
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                status
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    controls
+                }
+            }
+        }
+    }
+}

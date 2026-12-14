@@ -93,6 +93,37 @@ struct IntradayTests {
         #expect(joined(now - 60, base: 99).minutes.count == 1)
     }
 
+    @Test func earlyCloseReviewUsesExchangeDateAndPreviousClose() throws {
+        let close = instant("2026-11-27T18:00:00Z")
+        let history = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: "America/New_York",
+                                   bars: [.init(day: "2026-11-25", close: 100)], fetchedAt: close - 60)
+        let tick = try TickSource.minute.decode(minute("2026-11-27 17:59:00"), response: response(), history: history, now: close - 1)
+        let other = IntradayQuote(symbol: "MSFT", currency: tick.currency, price: tick.price, timestamp: tick.timestamp,
+                                  phase: .regular, base: tick.base)
+        #expect(tick.replayID != other.replayID)
+        #expect(!tick.canReviewClose(for: history, at: close - 1))
+        #expect(tick.canReviewClose(for: history, at: close))
+        #expect(tick.canReviewClose(for: history, at: instant("2026-11-28T04:59:59Z")))
+        #expect(tick.canReviewClose(for: history, at: instant("2026-11-28T05:00:00Z")))
+        let open = instant("2026-11-30T14:30:00Z")
+        #expect(tick.canReviewClose(for: history, at: open - 1))
+        #expect(!tick.canReviewClose(for: history, at: open))
+        #expect(!tick.canReviewClose(for: history, at: open + 86400))
+        #expect(!tick.valid(for: history, at: open - 1))
+        let updated = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: history.timezone,
+                                   bars: history.bars + [.init(day: "2026-11-27", close: 112)], fetchedAt: close + 120)
+        #expect(tick.canReviewClose(for: updated, at: open - 1))
+        #expect(tick.replayBaseDay(for: updated, at: open - 1) == "2026-11-25")
+        let live = try #require(TickSource.referenceBar(updated, at: open - 1, phase: .preMarket))
+        #expect(live.day == "2026-11-27" && live.close == 112)
+        #expect(tick.replayBaseDay(for: updated, at: open) == nil)
+        let mark = try #require(MarketMark(updated, tick: tick, now: open - 1))
+        #expect(mark.phase == nil && mark.price == 112)
+        let corrected = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: history.timezone,
+                                     bars: [.init(day: "2026-11-25", close: 99)], fetchedAt: close + 120)
+        #expect(!tick.canReviewClose(for: corrected, at: open - 1))
+    }
+
     @Test func replayUsesNextLocalOpenAcrossDSTAndLimitsWeekdayOnlyMarkets() {
         let ny = QuoteHistory(symbol: "TEST", currency: "USD", timezone: "America/New_York",
                               bars: [.init(day: "2026-10-29", close: 100)], fetchedAt: instant("2026-10-30T19:59:00Z"))
@@ -168,6 +199,80 @@ struct IntradayTests {
                 try TickSource.extended.decode(sequence(rows), response: response(), history: stock(), now: now)
             }
         }
+    }
+
+    @Test func attentionCountsWatchOnlyRowsOnceAndRespectsGroupScope() throws {
+        let now = instant("2026-12-14T21:05:00Z")
+        let rows = [Position(symbol: "WATCH", shares: 0), Position(symbol: "AAPL", shares: 2),
+                    Position(symbol: "OUT", shares: 0)]
+        let board = MarketBoard(rows, quotes: ["AAPL": stock()], ticks: [:], basis: .day, now: now)
+        let group = [rows[0], rows[1], rows[0]]
+        let issues = board.attention(in: group) { $0 == "AAPL" ? now - 180 : nil }
+        #expect(issues.map(\.id) == ["WATCH", "AAPL"])
+        #expect(issues[0].missing && !issues[0].stale)
+        #expect(issues[1].stale && issues[1].overdue == now - 180)
+        #expect(issues[1].label(chinese: true, now: now).contains("3 分钟前"))
+        #expect(board.missing == 0)
+        let friday = instant("2026-12-11T21:05:00Z")
+        let current = MarketBoard(rows, quotes: ["AAPL": stock()], ticks: [:], basis: .year, now: friday)
+        #expect(current.attention(in: [rows[1]]) { _ in nil }.isEmpty)
+        let late = current.attention(in: [rows[1]]) { _ in friday - 121 }
+        #expect(late.count == 1 && !late[0].stale && !late[0].missing)
+    }
+
+    @Test func retrievalAgeAndMarketCoverageAreIndependent() throws {
+        let now = instant("2026-12-14T21:05:00Z")
+        let old = stock(receipt: "2026-12-14T21:04:00Z")
+        #expect(MarketData.dailyIssue(old, at: now) == .missing("2026-12-14"))
+        let mark = try #require(MarketMark(old, tick: nil, now: now))
+        #expect(mark.stale && mark.timing.contains("1m ago"))
+        #expect(mark.timing.contains("2026-12-14 16:04 America/New_York"))
+        #expect(mark.timing.contains("Missing expected bar 2026-12-14"))
+        #expect(MarketAge.stamp(now, zone: "Asia/Shanghai") == "2026-12-15 05:05 Asia/Shanghai")
+        #expect(MarketAge.label(now - 59, at: now, chinese: true) == "不足 1 分钟")
+        #expect(MarketAge.label(now - 3600, at: now, chinese: false) == "1h ago")
+        #expect(MarketAge.label(now - 86400, at: now, chinese: true) == "1 天前")
+        #expect(MarketAge.label(now + 1, at: now, chinese: true) == "时间异常")
+        #expect(MarketData.dailyIssue(old, at: now - 61) == .future)
+        let friday = instant("2026-12-11T21:05:00Z")
+        #expect(MarketData.dailyIssue(stock(receipt: "2026-12-11T21:00:59Z"), at: friday) == .unsettled)
+        #expect(MarketData.dailyIssue(stock(), at: friday + 86400) == nil)
+        let tick = IntradayQuote(symbol: "AAPL", currency: "USD", price: 103, timestamp: friday - 120, phase: .afterHours, base: 100)
+        let live = try #require(MarketMark(stock(), tick: tick, now: friday))
+        #expect(live.timing.contains("Intraday quote") && live.timing.contains("2m ago"))
+    }
+
+    @MainActor @Test func watchlistDetailsFollowBasisAndQuoteValidity() throws {
+        let list = try Watchlist.syntheticBoardMinutes()
+        let symbol = try #require(list.positions.first?.symbol)
+        let q = try #require(list.quotes[symbol])
+        let tick = try #require(list.ticks[symbol])
+        let mark = try #require(MarketMark(q, tick: tick, now: tick.timestamp))
+        guard case .line(let points) = mark.detail(.day) else { Issue.record("expected minute chart"); return }
+        #expect(points.count == 54 && points.last?.run == 1)
+        guard case .badge(nil, let percent) = mark.detail(.year) else { Issue.record("expected day badge"); return }
+        #expect(percent == mark.percent(.day))
+        let expired = try #require(MarketMark(q, tick: tick, now: tick.timestamp + 1201))
+        #expect(expired.detail(.day) == nil)
+        let post = try Watchlist.syntheticMinutes()
+        let after = try #require(post.ticks["NVDA"])
+        let quote = try #require(post.quotes["NVDA"])
+        let extended = try #require(MarketMark(quote, tick: after, now: after.timestamp))
+        for basis in [MarketBasis.day, .year] {
+            guard case .badge(.afterHours, _) = extended.detail(basis) else { Issue.record("expected extended badge"); return }
+        }
+    }
+
+    @MainActor @Test func simulatedAfterHoursHasOneGap() throws {
+        let list = try Watchlist.syntheticMinutes()
+        let quote = try #require(list.quotes["NVDA"])
+        let tick = try #require(list.ticks["NVDA"])
+        #expect(tick.valid(for: quote, at: quote.fetchedAt))
+        let zone = try #require(TimeZone(identifier: quote.timezone))
+        #expect(MinuteClock.label(tick.timestamp, zone: zone) == "16:30")
+        #expect(tick.minutes.count == 27)
+        #expect(tick.minutes.last?.run == 1)
+        #expect(tick.nearestMinute(to: quote.fetchedAt - 18 * 60) == nil)
     }
 
     @Test func minuteAndOvernightCredentialsNeverCross() throws {

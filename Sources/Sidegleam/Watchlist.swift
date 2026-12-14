@@ -410,6 +410,482 @@ final class Watchlist {
         restricted.formIntersection(symbols)
     }
 
+    static func syntheticContributionBoard() throws -> Watchlist {
+        let model = try syntheticBoardMinutes()
+        guard let stock = model.quotes["NVDA"] else { throw PositionFile.Issue.invalid }
+        let bars = stock.bars.enumerated().dropFirst(8).dropLast(2).map { i, bar in
+            DailyPrice(day: bar.day, close: 5000 + Double(i) * 1.8 + 75 * sin(Double(i) / 15))
+        }
+        model.archive.positions.append(Position(symbol: "^GSPC", shares: 0))
+        model.archive.quotes["^GSPC"] = QuoteHistory(symbol: "^GSPC", currency: "USD", timezone: "America/New_York",
+                                                    bars: bars, fetchedAt: stock.fetchedAt, instrumentType: "Index")
+        return model
+    }
+
+    /// Previews and tests only: installs synthetic intraday quotes as held cache, without receipts, failures, retries or
+    /// scheduling. Live code never calls it.
+    func seedPreviewTicks(_ quotes: [IntradayQuote]) {
+        for quote in quotes { ticks[quote.symbol] = quote }
+    }
+
+    static func syntheticBoardMinutes() throws -> Watchlist {
+        let model = try synthetic()
+        model.archive.localNames = ["AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA", "AMZN": "Amazon"]
+        let now = ISO8601DateFormatter().date(from: "2026-12-14T15:30:00Z")!
+        for (index, position) in model.positions.enumerated() {
+            guard let q = model.quotes[position.symbol], let base = TickSource.reference(q, at: now, phase: .regular) else { continue }
+            let bars = (0...60).compactMap { i -> MinutePoint? in
+                guard index != 0 || !(25...31).contains(i) else { return nil }
+                let x = Double(i), sign = index.isMultiple(of: 2) ? 1.0 : -1.0
+                let price = base * (1 + sign * x / 3500 + sin(x / 4 + Double(index)) / 200)
+                return MinutePoint(time: now + (x - 60) * 60, price: price, run: index == 0 && i > 31 ? 1 : 0)
+            }
+            model.ticks[position.symbol] = IntradayQuote(symbol: position.symbol, currency: q.currency,
+                price: bars.last!.price, timestamp: now, phase: .regular, base: base, minutes: bars)
+        }
+        return model
+    }
+
+    static func syntheticExtendedContribution(overnight: Bool = false, missingPrior: Bool = false) throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        let now = try Date("2026-10-23T23:00:00Z", strategy: .iso8601)
+        try model.replace([Position(symbol: "SHORT", shares: -2, cost: 90), Position(symbol: "LONG", shares: 1, cost: 95)])
+        for row in model.positions {
+            let day = missingPrior && row.symbol == "SHORT" ? "2026-10-21" : "2026-10-22"
+            let bars = [DailyPrice(day: day, close: 100), DailyPrice(day: "2026-10-23", close: 110)]
+            model.archive.quotes[row.symbol] = QuoteHistory(symbol: row.symbol, currency: "USD", timezone: "America/New_York",
+                                                           bars: bars, fetchedAt: now - 600)
+        }
+        let trade = try overnight ? Date("2026-10-26T03:55:00Z", strategy: .iso8601) : now
+        model.ticks["SHORT"] = IntradayQuote(symbol: "SHORT", currency: "USD", price: 85, timestamp: trade,
+                                              phase: overnight ? .overnight : .afterHours, base: 110, declaredDelay: overnight ? 900 : 0)
+        return model
+    }
+
+    /// Synthetic US overnight across midnight for `market-overnight` and `market-overnight-replay`: QZNT trades on the
+    /// delayed overnight feed at Sunday 2026-12-13 23:55 ET, viewed (and its daily series fetched) Monday 2026-12-14
+    /// 00:10 ET. The segment runs Sunday 21:00 to Monday 04:00, so the quote belongs to the 2026-12-14 trading day and is
+    /// priced against the Friday 2026-12-11 close. The cached Friday regular replay (base Thursday 12-10) stays eligible
+    /// until the Monday 09:30 open.
+    static func syntheticOvernightDates() throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        let now = try Date("2026-12-14T05:10:00Z", strategy: .iso8601)
+        try model.replace([Position(symbol: "QZNT", shares: 10, cost: 95)])
+        model.archive.quotes["QZNT"] = QuoteHistory(symbol: "QZNT", currency: "USD", timezone: "America/New_York",
+                                                   bars: [DailyPrice(day: "2026-12-09", close: 99.2), DailyPrice(day: "2026-12-10", close: 100),
+                                                          DailyPrice(day: "2026-12-11", close: 102)], fetchedAt: now)
+        model.ticks["QZNT"] = IntradayQuote(symbol: "QZNT", currency: "USD", price: 103.4,
+                                            timestamp: try Date("2026-12-14T04:55:00Z", strategy: .iso8601),
+                                            phase: .overnight, base: 102, declaredDelay: 900)
+        let open = try Date("2026-12-11T14:30:00Z", strategy: .iso8601)
+        let minutes = (0..<390).map { i -> MinutePoint in
+            let x = Double(i)
+            return MinutePoint(time: open + x * 60, price: ((100.4 + x / 240 + 0.35 * sin(x / 21)) * 100).rounded() / 100, run: 0)
+        }
+        model.regularMinutes["QZNT"] = IntradayQuote(symbol: "QZNT", currency: "USD", price: minutes.last!.price,
+                                                     timestamp: minutes.last!.time, phase: .regular, base: 100, minutes: minutes)
+        return model
+    }
+
+    /// Synthetic Shanghai 2026 daily bars after the Spring Festival closure (Feb 15–23), viewed 2026-02-24 15:30 local.
+    /// Every listing carries weekend and closure placeholder rows (2/16, 2/17, 2/20). Expected outcomes:
+    /// FULL.SH passes against 2/13, GAP.SH lacks the 2/13 prior close, LATE.SH misses the 2/24 close, EARLY.SH was
+    /// retrieved 59 seconds after the close and AHEAD.SH carries a row dated 2/25.
+    static func syntheticShanghaiDaily() throws -> (list: Watchlist, now: Date) {
+        let model = Watchlist(file: nil, key: { nil })
+        let now = try Date("2026-02-24T07:30:00Z", strategy: .iso8601)
+        let close = try Date("2026-02-24T07:00:00Z", strategy: .iso8601)
+        let symbols = ["FULL.SH", "GAP.SH", "LATE.SH", "EARLY.SH", "AHEAD.SH"]
+        try model.replace(symbols.map { Position(symbol: $0, shares: 100) })
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        let placeholders = ["2026-02-16", "2026-02-17", "2026-02-20"].map { bar($0, 99.8) }
+        let before = [bar("2026-02-11", 98.6), bar("2026-02-12", 99.2)]
+        let full = before + [bar("2026-02-13", 99.8)] + placeholders + [bar("2026-02-24", 101.5)]
+        let rows: [String: ([DailyPrice], Date)] = [
+            "FULL.SH": (full, close + 60),
+            "GAP.SH": (before + placeholders + [bar("2026-02-24", 101.5)], close + 60),
+            "LATE.SH": (before + [bar("2026-02-13", 99.8)] + placeholders, close + 60),
+            "EARLY.SH": (full, close + 59),
+            "AHEAD.SH": (full + [bar("2026-02-25", 102.2)], close + 60),
+        ]
+        for (symbol, row) in rows {
+            model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "CNY", timezone: "Asia/Shanghai",
+                                                        bars: row.0, fetchedAt: row.1)
+        }
+        return (model, now)
+    }
+
+    /// Synthetic Tokyo (JPX) daily bars for the daily-tokyo preview, each scene viewed 16:00 local. `[0]` 2026-01-05:
+    /// FULL.T pairs 1/5 with the fixed 2025-12-30 close although 12/31, 1/1 and 1/2 carry placeholder rows, GAP.T lacks
+    /// 12/30, EARLY.T was retrieved one second before 15:31 and LATE.T misses the 1/5 close. `[1]` 2027-01-04: NEXT.T
+    /// opens on 2026-12-30 past the 12/31 placeholder. `[2]` 2026-05-07: GOLD.T skips the 5/4–5/6 placeholders to 5/1.
+    static func syntheticTokyoDaily() throws -> [(list: Watchlist, now: Date)] {
+        let instant = { (text: String) in try Date(text, strategy: .iso8601) }
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        func model(_ rows: [String: ([DailyPrice], String)], cost: Double) throws -> Watchlist {
+            let model = Watchlist(file: nil, key: { nil })
+            try model.replace(rows.keys.sorted().map { Position(symbol: $0, shares: 100, cost: cost) })
+            for (symbol, row) in rows {
+                model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "JPY", timezone: "Asia/Tokyo", bars: row.0,
+                                                            fetchedAt: try instant(row.1), instrumentType: "Common Stock")
+            }
+            return model
+        }
+        let yearEnd = [bar("2025-12-29", 2_400), bar("2025-12-30", 2_430), bar("2025-12-31", 9_999), bar("2026-01-01", 9_999),
+                       bar("2026-01-02", 9_999)]
+        let first = bar("2026-01-05", 2_490)
+        let newYear = try model([
+            "FULL.T": (yearEnd + [first], "2026-01-05T06:31:00Z"),
+            "GAP.T": (yearEnd.filter { $0.day != "2025-12-30" } + [first], "2026-01-05T06:31:00Z"),
+            "EARLY.T": (yearEnd + [first], "2026-01-05T06:30:59Z"),
+            "LATE.T": (yearEnd, "2026-01-05T06:31:00Z"),
+        ], cost: 2_000)
+        let nextYear = try model(["NEXT.T": ([bar("2026-12-29", 2_950), bar("2026-12-30", 3_000), bar("2026-12-31", 9_999),
+                                              bar("2027-01-01", 9_999), bar("2027-01-04", 3_060)], "2027-01-04T06:31:00Z")], cost: 2_800)
+        let golden = try model(["GOLD.T": ([bar("2026-04-30", 2_480), bar("2026-05-01", 2_500), bar("2026-05-04", 9_999),
+                                            bar("2026-05-05", 9_999), bar("2026-05-06", 9_999), bar("2026-05-07", 2_550)],
+                                           "2026-05-07T06:31:00Z")], cost: 2_300)
+        return [(newYear, try instant("2026-01-05T07:00:00Z")), (nextYear, try instant("2027-01-04T07:00:00Z")),
+                (golden, try instant("2026-05-07T07:00:00Z"))]
+    }
+
+    /// Synthetic Hong Kong (HKEX) daily bars for the daily-hk preview. Asia/Hong_Kong is UTC+8; a close counts from
+    /// 16:11 (12:11 after a half day). `[0]` 2026-01-02 16:30: FULL.HK pairs 1/2 with the fixed 2025-12-31 half day
+    /// past the 1/1 holiday placeholder, GAP.HK lacks 12/31, EARLY.HK was retrieved at 16:10:59 and LATE.HK misses the 1/2
+    /// close. `[1]` 2026-02-20 16:30: SPRING.HK skips the 2/17–2/19 holiday placeholders to the 2/16 half day. `[2]`
+    /// 2026-12-24 12:30: HALF.HK closes the Christmas Eve half day, retrieved at 12:11. `[3]` 2027-01-04 16:30: NEXT.HK
+    /// opens on the 2026-12-31 half day past the 2027-01-01 placeholder.
+    static func syntheticHongKongDaily() throws -> [(list: Watchlist, now: Date)] {
+        let instant = { (text: String) in try Date(text, strategy: .iso8601) }
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        func model(_ rows: [String: ([DailyPrice], String)], cost: Double) throws -> Watchlist {
+            let model = Watchlist(file: nil, key: { nil })
+            try model.replace(rows.keys.sorted().map { Position(symbol: $0, shares: 100, cost: cost) })
+            for (symbol, row) in rows {
+                model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "HKD", timezone: "Asia/Hong_Kong",
+                                                            bars: row.0, fetchedAt: try instant(row.1), instrumentType: "Common Stock")
+            }
+            return model
+        }
+        let yearEnd = [bar("2025-12-30", 49.2), bar("2025-12-31", 50), bar("2026-01-01", 99.99)]
+        let first = bar("2026-01-02", 51)
+        let newYear = try model([
+            "FULL.HK": (yearEnd + [first], "2026-01-02T08:11:00Z"),
+            "GAP.HK": (yearEnd.filter { $0.day != "2025-12-31" } + [first], "2026-01-02T08:11:00Z"),
+            "EARLY.HK": (yearEnd + [first], "2026-01-02T08:10:59Z"),
+            "LATE.HK": (yearEnd, "2026-01-02T08:11:00Z"),
+        ], cost: 45)
+        let spring = try model(["SPRING.HK": ([bar("2026-02-13", 60), bar("2026-02-16", 61), bar("2026-02-17", 99.99),
+                                               bar("2026-02-18", 99.99), bar("2026-02-19", 99.99), bar("2026-02-20", 62.22)],
+                                              "2026-02-20T08:11:00Z")], cost: 55)
+        let half = try model(["HALF.HK": ([bar("2026-12-22", 39.6), bar("2026-12-23", 40), bar("2026-12-24", 40.4)],
+                                          "2026-12-24T04:11:00Z")], cost: 38)
+        let nextYear = try model(["NEXT.HK": ([bar("2026-12-30", 52), bar("2026-12-31", 52.5), bar("2027-01-01", 99.99),
+                                               bar("2027-01-04", 53.55)], "2027-01-04T08:11:00Z")], cost: 50)
+        return [(newYear, try instant("2026-01-02T08:30:00Z")), (spring, try instant("2026-02-20T08:30:00Z")),
+                (half, try instant("2026-12-24T04:30:00Z")), (nextYear, try instant("2027-01-04T08:30:00Z"))]
+    }
+
+    /// Synthetic Taipei (TWSE) daily bars for the daily-tw preview. Asia/Taipei is UTC+8; regular trading 09:00–13:30 and
+    /// a close counts from 13:31 (close + 60 s). Invented symbols and closes only. `[0]` 2026-01-02 14:00: FULL.TW pairs
+    /// 1/2 with the fixed 2025-12-31 close past the 1/1 holiday placeholder, GAP.TW lacks 12/31, EARLY.TW was retrieved
+    /// at 13:30:59, LATE.TW misses the 1/2 close and the ^TWII index keeps unchecked daily bars. `[1]` 2026-02-23 14:00:
+    /// SPRING.TW skips the 2/12–2/13 settlement-only and 2/16–2/20 holiday placeholders to 2/11. `[2]` 2027-01-04 14:00:
+    /// NEXT.TW opens on 2026-12-31 past the 2027-01-01 placeholder. `[3]` 2027-02-11 14:00: LUNAR.TW reopens on 2/1.
+    static func syntheticTaipeiDaily() throws -> [(list: Watchlist, now: Date)] {
+        let instant = { (text: String) in try Date(text, strategy: .iso8601) }
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        func model(_ rows: [String: ([DailyPrice], String)], cost: Double) throws -> Watchlist {
+            let model = Watchlist(file: nil, key: { nil })
+            try model.replace(rows.keys.sorted().map { Position(symbol: $0, shares: $0.hasPrefix("^") ? 0 : 1_000, cost: $0.hasPrefix("^") ? nil : cost) })
+            for (symbol, row) in rows {
+                model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "TWD", timezone: "Asia/Taipei", bars: row.0,
+                                                            fetchedAt: try instant(row.1),
+                                                            instrumentType: symbol.hasPrefix("^") ? "Index" : "Common Stock")
+            }
+            return model
+        }
+        let yearEnd = [bar("2025-12-30", 600), bar("2025-12-31", 610), bar("2026-01-01", 9_999)]
+        let first = bar("2026-01-02", 622.2)
+        let newYear = try model([
+            "FULL.TW": (yearEnd + [first], "2026-01-02T05:31:00Z"),
+            "GAP.TW": (yearEnd.filter { $0.day != "2025-12-31" } + [first], "2026-01-02T05:31:00Z"),
+            "EARLY.TW": (yearEnd + [first], "2026-01-02T05:30:59Z"),
+            "LATE.TW": (yearEnd, "2026-01-02T05:31:00Z"),
+            "^TWII": ([bar("2025-12-31", 28_000), bar("2026-01-01", 99_999), bar("2026-01-02", 28_280)], "2026-01-02T05:31:00Z"),
+        ], cost: 580)
+        let spring = try model(["SPRING.TW": ([bar("2026-02-10", 690), bar("2026-02-11", 700), bar("2026-02-12", 9_999),
+                                               bar("2026-02-13", 9_999), bar("2026-02-20", 9_999), bar("2026-02-23", 714)],
+                                              "2026-02-23T05:31:00Z")], cost: 650)
+        let nextYear = try model(["NEXT.TW": ([bar("2026-12-30", 800), bar("2026-12-31", 810), bar("2027-01-01", 9_999),
+                                               bar("2027-01-04", 826.2)], "2027-01-04T05:31:00Z")], cost: 760)
+        let lunar = try model(["LUNAR.TW": ([bar("2027-01-29", 890), bar("2027-02-01", 900), bar("2027-02-02", 9_999),
+                                             bar("2027-02-10", 9_999), bar("2027-02-11", 918)], "2027-02-11T05:31:00Z")], cost: 850)
+        return [(newYear, try instant("2026-01-02T06:00:00Z")), (spring, try instant("2026-02-23T06:00:00Z")),
+                (nextYear, try instant("2027-01-04T06:00:00Z")), (lunar, try instant("2027-02-11T06:00:00Z"))]
+    }
+
+    /// Synthetic Seoul (KRX 2026) daily bars for the daily-kr preview. Asia/Seoul is UTC+9; a close counts 60 s after that
+    /// session's own close (`TradingSchedule.closeConfirmation`). Invented symbols and closes only. `[0]` 2026-01-02 16:00
+    /// (10:00 delayed open, 15:30 close): FULL.KS pairs 1/2 with the fixed 2025-12-30 close past the 12/31 and 1/1
+    /// placeholders, GAP.KS lacks 12/30 (neither 12/31 nor 12/29 substitutes), EARLY.KS was retrieved at 15:30:59, LATE.KS
+    /// misses the 1/2 close and the ^KS11 index keeps unchecked daily bars. `[1]` 2026-02-19 16:00: SPRING.KS skips the
+    /// 2/16–2/18 Seollal placeholders to 2/13. `[2]` 2026-11-19 17:00 (exam day 10:00–16:30): EXAM.KS confirmed at 16:31,
+    /// EXAMEARLY.KS retrieved at 16:30:59. `[3]` 2026-12-31 16:00 (closure): YEAREND.KS keeps 12/30 against 12/29.
+    static func syntheticSeoulDaily() throws -> [(list: Watchlist, now: Date)] {
+        let instant = { (text: String) in try Date(text, strategy: .iso8601) }
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        func model(_ rows: [String: ([DailyPrice], String)], cost: Double) throws -> Watchlist {
+            let model = Watchlist(file: nil, key: { nil })
+            try model.replace(rows.keys.sorted().map { Position(symbol: $0, shares: $0.hasPrefix("^") ? 0 : 10, cost: $0.hasPrefix("^") ? nil : cost) })
+            for (symbol, row) in rows {
+                model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "KRW", timezone: "Asia/Seoul", bars: row.0,
+                                                            fetchedAt: try instant(row.1),
+                                                            instrumentType: symbol.hasPrefix("^") ? "Index" : "Common Stock")
+            }
+            return model
+        }
+        let yearEnd = [bar("2025-12-29", 49_000), bar("2025-12-30", 50_000), bar("2025-12-31", 99_999), bar("2026-01-01", 99_999)]
+        let first = bar("2026-01-02", 51_000)
+        let newYear = try model([
+            "FULL.KS": (yearEnd + [first], "2026-01-02T06:31:00Z"),
+            "GAP.KS": (yearEnd.filter { $0.day != "2025-12-30" } + [first], "2026-01-02T06:31:00Z"),
+            "EARLY.KS": (yearEnd + [first], "2026-01-02T06:30:59Z"),
+            "LATE.KS": (yearEnd, "2026-01-02T06:31:00Z"),
+            "^KS11": ([bar("2025-12-30", 4_200), bar("2025-12-31", 99_999), bar("2026-01-02", 4_284)], "2026-01-02T06:31:00Z"),
+        ], cost: 45_000)
+        let spring = try model(["SPRING.KS": ([bar("2026-02-12", 59_000), bar("2026-02-13", 60_000), bar("2026-02-16", 99_999),
+                                               bar("2026-02-18", 99_999), bar("2026-02-19", 61_200)], "2026-02-19T06:31:00Z")], cost: 52_000)
+        let examDay = [bar("2026-11-18", 70_000), bar("2026-11-19", 71_400)]
+        let exam = try model(["EXAM.KS": (examDay, "2026-11-19T07:31:00Z"), "EXAMEARLY.KS": (examDay, "2026-11-19T07:30:59Z")],
+                             cost: 65_000)
+        let close = try model(["YEAREND.KS": ([bar("2026-12-29", 80_000), bar("2026-12-30", 80_800), bar("2026-12-31", 99_999)],
+                                              "2026-12-31T07:00:00Z")], cost: 75_000)
+        return [(newYear, try instant("2026-01-02T07:00:00Z")), (spring, try instant("2026-02-19T07:00:00Z")),
+                (exam, try instant("2026-11-19T08:00:00Z")), (close, try instant("2026-12-31T07:00:00Z"))]
+    }
+
+    /// Synthetic Shanghai 2026 YTD board. `opening` holds WAIT.SH (2025-12-30, the exact 2025-12-31 close of 24 and a
+    /// 2026-01-01 closure placeholder, retrieved 2025-12-31 15:05) with a same-price first trade at 2026-01-05 11:00.
+    /// `board` is viewed 2026-01-06 10:30 local: LONG.SH and SHORT.SH have valid ticks against the 1/5 close, FLAT.SH
+    /// trades at its year-end close, ENTRY.SH was opened 1/5 at cost without a 2025 row, NOBASE.SH has 12/30 but not
+    /// 12/31, OPEN.SH has today's open daily row only, PRE.SH and FUTURE.SH open after the latest quote or today, and
+    /// STALE.SH carries a 1/5 close retrieved 30 seconds after 15:00.
+    static func syntheticShanghaiYear() throws -> (opening: Watchlist, board: Watchlist, boardNow: Date) {
+        let zone = "Asia/Shanghai"
+        let instant = { (text: String) in try Date(text, strategy: .iso8601) }
+        func bar(_ day: String, _ close: Double) -> DailyPrice { DailyPrice(day: day, close: close) }
+        let opening = Watchlist(file: nil, key: { nil })
+        try opening.replace([Position(symbol: "WAIT.SH", shares: 0)])
+        opening.archive.quotes["WAIT.SH"] = QuoteHistory(symbol: "WAIT.SH", currency: "CNY", timezone: zone,
+            bars: [bar("2025-12-30", 23.9), bar("2025-12-31", 24), bar("2026-01-01", 99_999)],
+            fetchedAt: try instant("2025-12-31T07:05:00Z"))
+        opening.ticks["WAIT.SH"] = IntradayQuote(symbol: "WAIT.SH", currency: "CNY", price: 24,
+            timestamp: try instant("2026-01-05T03:00:00Z"), phase: .regular, base: 24)
+
+        let board = Watchlist(file: nil, key: { nil })
+        let now = try instant("2026-01-06T02:30:00Z")
+        let settled = try instant("2026-01-05T07:05:00Z")
+        let trade = try instant("2026-01-06T02:25:00Z")
+        try board.replace([
+            Position(symbol: "LONG.SH", shares: 300, cost: 9), Position(symbol: "SHORT.SH", shares: -200, cost: 21),
+            Position(symbol: "FLAT.SH", shares: 100, cost: 7), Position(symbol: "ENTRY.SH", shares: 50, cost: 30, since: "2026-01-05"),
+            Position(symbol: "NOBASE.SH", shares: 100, cost: 14), Position(symbol: "OPEN.SH", shares: 100, cost: 45),
+            Position(symbol: "PRE.SH", shares: 100, cost: 12, since: "2026-01-06"),
+            Position(symbol: "FUTURE.SH", shares: -50, cost: 40, since: "2026-01-08"),
+            Position(symbol: "STALE.SH", shares: 100, cost: 60, since: "2026-01-05"),
+        ])
+        let rows: [String: ([DailyPrice], Date)] = [
+            "LONG.SH": ([bar("2025-12-30", 9.8), bar("2025-12-31", 10), bar("2026-01-01", 99_999), bar("2026-01-05", 10.4)], settled),
+            "SHORT.SH": ([bar("2025-12-31", 20), bar("2026-01-05", 19.5)], settled),
+            "FLAT.SH": ([bar("2025-12-31", 8), bar("2026-01-05", 8)], settled),
+            "ENTRY.SH": ([bar("2026-01-05", 31)], settled),
+            "NOBASE.SH": ([bar("2025-12-30", 15), bar("2026-01-05", 15.6)], settled),
+            "OPEN.SH": ([bar("2025-12-31", 50), bar("2026-01-05", 51), bar("2026-01-06", 52)], try instant("2026-01-06T02:20:00Z")),
+            "PRE.SH": ([bar("2025-12-31", 12), bar("2026-01-05", 12.3)], settled),
+            "FUTURE.SH": ([bar("2025-12-31", 40), bar("2026-01-05", 41)], settled),
+            "STALE.SH": ([bar("2025-12-31", 60), bar("2026-01-05", 61)], try instant("2026-01-05T07:00:30Z")),
+        ]
+        for (symbol, row) in rows {
+            board.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "CNY", timezone: zone, bars: row.0, fetchedAt: row.1)
+        }
+        for (symbol, price, base) in [("LONG.SH", 10.6, 10.4), ("SHORT.SH", 19.0, 19.5), ("FLAT.SH", 8.0, 8.0),
+                                      ("ENTRY.SH", 32.0, 31.0), ("NOBASE.SH", 15.9, 15.6)] {
+            board.ticks[symbol] = IntradayQuote(symbol: symbol, currency: "CNY", price: price, timestamp: trade, phase: .regular, base: base)
+        }
+        return (opening, board, now)
+    }
+
+    static func syntheticMinutes() throws -> Watchlist {
+        let model = try synthetic()
+        guard let quote = model.quotes["NVDA"], let base = quote.bars.last?.close else { throw PositionFile.Issue.invalid }
+        let end = quote.fetchedAt
+        let bars = (0...30).compactMap { i -> MinutePoint? in
+            guard !(10...13).contains(i) else { return nil }
+            return MinutePoint(time: end + Double(i - 30) * 60, price: base + Double(i) * 0.06 + sin(Double(i) / 2), run: i < 10 ? 0 : 1)
+        }
+        model.ticks[quote.symbol] = IntradayQuote(symbol: quote.symbol, currency: quote.currency, price: bars.last?.price ?? base,
+            timestamp: end, phase: .afterHours, base: base, minutes: bars)
+        return model
+    }
+
+    static func syntheticGold() throws -> Watchlist {
+        let model = try synthetic()
+        let symbol = CurrencyPair.gold
+        try model.replace(model.positions + [Position(symbol: symbol, shares: 0)], pinning: [symbol])
+        let end = Date(timeIntervalSince1970: 1_797_024_600)
+        let bars = (0..<320).compactMap { i -> DailyPrice? in
+            let date = end - Double(319 - i) * 86400
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .gmt
+            guard !calendar.isDateInWeekend(date) else { return nil }
+            let value = 2800 + Double(i) * 1.2 + sin(Double(i) / 13) * 80 + cos(Double(i) / 4) * 22
+            return DailyPrice(day: String(date.ISO8601Format().prefix(10)), close: value,
+                              high: value + 18, low: value - 18, open: value + sin(Double(i)) * 12)
+        }
+        model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "USD", timezone: "UTC", bars: bars,
+                                                   fetchedAt: end, instrumentType: "Commodity")
+        return model
+    }
+
+    static func syntheticYearContributions(withEntry: Bool = false) throws -> Watchlist {
+        let model = try syntheticYearOpening()
+        try model.replace(model.positions.map { item in
+            Position(symbol: item.symbol, shares: item.symbol == "DOWN" ? -2 : 1, cost: 95, since: withEntry && item.symbol == "DOWN" ? "2026-01-02" : nil)
+        })
+        let now = try Date("2026-01-02T15:30:00Z", strategy: .iso8601)
+        for (symbol, price, base) in [("DOWN", 96.0, 98.0), ("FLAT", 100.0, 100.0)] {
+            model.ticks[symbol] = IntradayQuote(symbol: symbol, currency: "USD", price: price, timestamp: now, phase: .regular, base: base)
+        }
+        return model
+    }
+
+    static func syntheticYearOpening() throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        let fetched = try Date("2025-12-31T21:30:00Z", strategy: .iso8601)
+        try model.replace(["UP", "DOWN", "STALE", "FLAT"].map { Position(symbol: $0, shares: 0) })
+        for item in model.positions {
+            var bars = [DailyPrice(day: "2025-12-30", close: 100)]
+            if item.symbol != "STALE" {
+                let close = item.symbol == "UP" ? 102.0 : item.symbol == "DOWN" ? 98.0 : 100.0
+                bars.append(DailyPrice(day: "2025-12-31", close: close))
+            }
+            model.archive.quotes[item.symbol] = QuoteHistory(symbol: item.symbol, currency: "USD", timezone: "America/New_York",
+                                                             bars: bars, fetchedAt: fetched)
+        }
+        return model
+    }
+
+    static func syntheticYearIndicators() throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        let names = ["UP", "DOWN", "FLAT", "SMALL", "MISSING", "POINTS", "YIELD"]
+        let values = [112.35, 81.24, 100, 101.25, 107, 115, 4.35]
+        try model.replace(names.map { Position(symbol: $0, shares: 0) })
+        let now = try Date("2026-01-02T21:30:00Z", strategy: .iso8601)
+        for (name, close) in zip(names, values) {
+            let unit: IndicatorUnit = name == "YIELD" ? .basisPoints : name == "POINTS" ? .points : .percent
+            try model.setIndicator(name, unit: unit)
+            var bars = [DailyPrice(day: "2026-01-02", close: close)]
+            if name != "MISSING" { bars.insert(DailyPrice(day: "2025-12-31", close: name == "YIELD" ? 4.2 : 100), at: 0) }
+            model.archive.quotes[name] = QuoteHistory(symbol: name, currency: "USD", timezone: "America/New_York", bars: bars, fetchedAt: now)
+        }
+        return model
+    }
+
+    static func syntheticIndicators() throws -> Watchlist {
+        let model = try syntheticGroups()
+        try model.setIndicator("^SAMPLE", unit: .points, format: IndicatorFormat(name: "Demo Index", unit: .points, decimals: 3))
+        try model.setIndicator("BTC/USD", unit: .percent)
+        try model.setIndicator("EUR/USD", unit: .percent)
+        return model
+    }
+
+    static func syntheticGroups() throws -> Watchlist {
+        let model = try syntheticIndex()
+        let pairs = try syntheticPairs()
+        try model.replace(model.positions + pairs.positions + [Position(symbol: "ETH/USD", shares: 0), Position(symbol: "ABC/USD", shares: 0)])
+        model.archive.quotes.merge(pairs.quotes) { first, _ in first }
+        guard let btc = pairs.quotes["BTC/USD"] else { throw PositionFile.Issue.invalid }
+        model.archive.quotes["ETH/USD"] = QuoteHistory(symbol: "ETH/USD", currency: "USD", timezone: "UTC",
+            bars: btc.bars.map { DailyPrice(day: $0.day, close: $0.close / 30) }, fetchedAt: btc.fetchedAt, instrumentType: "Digital Currency")
+        return model
+    }
+
+    static func syntheticIndex() throws -> Watchlist {
+        let model = try synthetic()
+        let index = Position(symbol: "^SAMPLE", shares: 0)
+        try model.replace([index] + model.positions)
+        guard let stock = model.quotes["AAPL"] else { throw PositionFile.Issue.invalid }
+        let bars = stock.bars.enumerated().map { i, bar in
+            DailyPrice(day: bar.day, close: 3800 + Double(i) * 1.2 + sin(Double(i) / 4) * 34 + bar.close)
+        }
+        model.archive.quotes[index.symbol] = QuoteHistory(symbol: index.symbol, currency: "USD", timezone: stock.timezone,
+                                                          bars: bars, fetchedAt: stock.fetchedAt, instrumentType: "Index")
+        return model
+    }
+
+    static func syntheticPairs() throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        try model.replace([Position(symbol: "EUR/USD", shares: 500, cost: 1.04), Position(symbol: "BTC/USD", shares: 0.02)])
+        let anchor = Date(timeIntervalSince1970: 1_797_024_600)
+        for (symbol, kind, price) in [("EUR/USD", "Physical Currency", 1.0823), ("BTC/USD", "Digital Currency", 80500.0)] {
+            let bars = (0..<64).map { i in
+                let date = anchor - Double(63 - i) * 86400
+                let value = price * (1 + 0.01 * sin(Double(i) * 0.4) + Double(i) * 0.0003)
+                return DailyPrice(day: EarningsDay.string(date, in: EarningsDay.utc), close: value)
+            }
+            model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: "USD", timezone: "UTC", bars: bars,
+                                                        fetchedAt: anchor, instrumentType: kind)
+        }
+        return model
+    }
+
+    /// Synthetic mixed-market list for `market-zones` and MarketSessionLabelsTests, interleaved as a user might order it.
+    /// `overnight` views it Tuesday 2026-12-15 12:30 HKT (Monday 23:30 ET): QZEN has a valid overnight quote, QZAL (stored
+    /// as `US/Eastern`) shares its New York timetable without one, Toronto (QZEN.TO, the same local name as QZEN) has
+    /// closed, Hong Kong is at lunch, Tokyo trades its afternoon and Seoul trades on the KRX 2026 calendar. Otherwise Monday
+    /// 2026-12-14 10:00 ET, with a regular minute quote for QZEN. BTC/USD is a pair, QZLN (Europe/London) has no exchange
+    /// timetable and QZNA has no quote. Daily bars end at the latest expected close and were fetched five minutes earlier.
+    static func syntheticMarketZones(overnight: Bool) throws -> (list: Watchlist, now: Date) {
+        let model = Watchlist(file: nil, key: { nil })
+        let now = try Date(overnight ? "2026-12-15T04:30:00Z" : "2026-12-14T15:00:00Z", strategy: .iso8601)
+        try model.replace([Position(symbol: "QZEN", shares: 1_234_567.891, cost: 88), Position(symbol: "QZHK", shares: 12_000),
+                           Position(symbol: "QZEN.TO", shares: -4_200), Position(symbol: "BTC/USD", shares: 0.5),
+                           Position(symbol: "QZJP", shares: 3_500), Position(symbol: "QZAL", shares: 0),
+                           Position(symbol: "QZLN", shares: 640), Position(symbol: "QZNA", shares: 10),
+                           Position(symbol: "QZKR", shares: 80)],
+                          importedNames: ["QZEN": "Demo Energy", "QZEN.TO": "Demo Energy", "QZHK": "Demo Harbour"])
+        let northAmerica = overnight ? ("2026-12-11", "2026-12-14") : ("2026-12-10", "2026-12-11")
+        let listings: [(String, String, String, (String, String), Double, Double)] = [
+            ("QZEN", "America/New_York", "USD", northAmerica, 92.4, 94.15),
+            ("QZAL", "US/Eastern", "USD", northAmerica, 41.2, 41.9),
+            ("QZEN.TO", "America/Toronto", "CAD", northAmerica, 127.1, 128.02),
+            ("QZHK", "Asia/Hong_Kong", "HKD", ("2026-12-11", "2026-12-14"), 318.4, 322.8),
+            ("QZJP", "Asia/Tokyo", "JPY", ("2026-12-11", "2026-12-14"), 2_410, 2_386),
+            ("QZKR", "Asia/Seoul", "KRW", ("2026-12-11", "2026-12-14"), 71_200, 72_100),
+            ("BTC/USD", "UTC", "USD", ("2026-12-13", "2026-12-14"), 80_500, 81_240),
+            ("QZLN", "Europe/London", "GBP", ("2026-12-10", "2026-12-11"), 12.4, 12.35),
+        ]
+        for (symbol, zone, currency, days, prior, last) in listings {
+            model.archive.quotes[symbol] = QuoteHistory(symbol: symbol, currency: currency, timezone: zone,
+                                                       bars: [DailyPrice(day: days.0, close: prior), DailyPrice(day: days.1, close: last)],
+                                                       fetchedAt: now - 300, instrumentType: symbol == "BTC/USD" ? "Digital Currency" : nil)
+        }
+        guard let energy = model.archive.quotes["QZEN"],
+              let base = TickSource.reference(energy, at: now, phase: overnight ? .overnight : .regular) else { throw PositionFile.Issue.invalid }
+        if overnight {
+            model.ticks["QZEN"] = IntradayQuote(symbol: "QZEN", currency: "USD", price: 95.02, timestamp: now - 90, phase: .overnight, base: base)
+        } else {
+            let open = now - 1800
+            let minutes = (0..<30).map { i in
+                MinutePoint(time: open + Double(i) * 60, price: ((base * (1 + Double(i) / 2400 + sin(Double(i) / 4) / 400)) * 100).rounded() / 100, run: 0)
+            }
+            model.ticks["QZEN"] = IntradayQuote(symbol: "QZEN", currency: "USD", price: minutes.last!.price, timestamp: minutes.last!.time,
+                                                 phase: .regular, base: base, minutes: minutes)
+        }
+        return (model, now)
+    }
+
     static func synthetic() throws -> Watchlist {
         let model = Watchlist(file: nil, key: { nil })
         let items = DemoMarket.instruments
