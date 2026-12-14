@@ -314,6 +314,50 @@ final class BriefingStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGenerationMarketTracksArchiveUnlessExplicitlyChanged() throws {
+        let box = BriefingBox()
+        let positions = held + [Position(symbol: "MAPL:TSX", shares: 0)]
+        let quotes = ["ZNTH": history([("2026-12-11", 100)], fetched: "2026-12-11T21:05:00Z"),
+                      "MAPL:TSX": history([("2026-12-11", 20)], symbol: "MAPL:TSX", fetched: "2026-12-11T21:05:00Z", zone: "America/Toronto")]
+        let markets = BriefingMarket.markets(positions: positions, quotes: quotes)
+        let store = makeStore(box)
+        func generate(_ target: String?) throws -> BriefingEntry {
+            try XCTUnwrap(store.generate(market: try XCTUnwrap(target), kind: .preMarket, now: utc("2026-12-14T14:00:00Z"),
+                                         positions: positions, quotes: quotes, chinese: false))
+        }
+        let us = try generate("US")
+        let ca = try generate("CA")
+        XCTAssertEqual(store.entries.first, ca)
+        let ids = markets.map(\.id)
+        var target = BriefingGenerateTarget()
+        XCTAssertEqual(ids, ["US", "CA"])
+        let updated = try generate(target.market(in: ids, showing: store.entries.first?.id.market))
+        XCTAssertEqual(updated.id, ca.id)
+        XCTAssertEqual(updated.revision, 2)
+        XCTAssertTrue(store.entries.contains(us))
+
+        target.choose("US")
+        XCTAssertEqual(target.market(in: ids, showing: ca.id.market), "US")
+        target.view()
+        XCTAssertEqual(target.market(in: ids, showing: ca.id.market), "CA")
+        target.choose("US")
+        let switched = try generate(target.market(in: ids, showing: ca.id.market))
+        XCTAssertEqual(switched.id, us.id)
+        XCTAssertEqual(switched.revision, 2)
+        XCTAssertTrue(store.entries.contains(updated))
+        store.delete(switched.id)
+        target.view()
+        XCTAssertEqual(target.market(in: ids, showing: store.entries.first?.id.market), "CA")
+
+        target.choose("US")
+        target.prune(["CA"])
+        XCTAssertEqual(target.market(in: ids, showing: "CA"), "CA")
+        XCTAssertEqual(target.market(in: ["US"], showing: "CA"), "US")
+        XCTAssertNil(target.market(in: [], showing: "CA"))
+        XCTAssertTrue(box.requests.isEmpty)
+    }
+
+    @MainActor
     func testAutomaticDedupeAndGlobalCooldownSurviveRestart() throws {
         let box = BriefingBox()
         let positions = held + [Position(symbol: "MAPL:TSX", shares: 3, cost: 1)]
