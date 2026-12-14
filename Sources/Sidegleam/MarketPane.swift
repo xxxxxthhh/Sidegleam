@@ -15,15 +15,19 @@ struct MarketPane: View {
     @State private var window = 63
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var focus: Position? { list.positions.first { $0.symbol == selected } ?? list.positions.first }
-    private var status: String {
-        switch list.status {
+    private var status: String { Self.statusText(list, chinese: chinese) }
+
+    /// The Markets status line, also the help of the Overview and Portfolio refresh button.
+    static func statusText(_ list: Watchlist, chinese: Bool) -> String {
+        func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+        return switch list.status {
         case .missingKey: tr("Set your Twelve Data key first.", "请先设置 Twelve Data 密钥。")
-        case .rateLimited: tr("Rate limited. Retry after ", "请求达到上限，请稍后重试 · ") + (list.retryAfter?.formatted() ?? "—")
+        case .rateLimited: tr("Twelve Data rate limit · retry after ", "Twelve Data 限流 · 可重试时间 ") + (list.retryAfter?.formatted() ?? "—")
         case .denied: tr("Check the API key and plan.", "请检查密钥和订阅权限。")
         case .keyError: tr("Keychain access failed.", "钥匙串访问失败。")
-        case .partial: tr("Unavailable. Kept previous data: ", "未能更新，已保留原数据：") + list.failures.sorted().joined(separator: ", ")
+        case .partial: tr("Unavailable. Kept previous data: ", "未能更新，已保留原数据：") + list.failures.union(list.tickFailures.keys).sorted().joined(separator: ", ")
         case .diskError: tr("Cannot read or save markets-v1.json. Original preserved.", "无法读取或保存 markets-v1.json，原文件已保留。")
-        case .idle: tr("Manual refresh sends symbols only to Twelve Data.", "手动刷新仅向 Twelve Data 发送标的代码和鉴权信息。")
+        case .idle: tr("Refresh sends symbols to enabled sources. Shares and costs stay local.", "刷新会向已启用的数据源发送标的代码。股数和成本留在本机。")
         case .saved: tr("Latest available daily bars saved.", "已保存最新可用日线。")
         }
     }

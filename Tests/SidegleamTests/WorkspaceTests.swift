@@ -55,6 +55,41 @@ final class WorkspaceTests: XCTestCase {
         } catch { XCTAssertEqual((error as? URLError)?.code, .userAuthenticationRequired) }
     }
 
+    @MainActor func testWatchlistRefreshPagesAndUnavailableStates() async throws {
+        XCTAssertEqual(SectionID.allCases.filter(\.showsWatchlistRefresh), [.overview, .portfolio, .alerts])
+        let list = Watchlist(file: nil, key: { nil })
+        func button(preview: Bool = false, access: Bool = true, modal: Bool = false) -> WatchlistRefresh {
+            WatchlistRefresh(list: list, chinese: true, preview: preview, authorized: access, modal: modal, action: {})
+        }
+        XCTAssertFalse(button().enabled)
+        try list.replace([Position(symbol: "AAPL", shares: 1), Position(symbol: "MSFT", shares: 0)])
+        XCTAssertTrue(button().enabled)
+        XCTAssertFalse(button(preview: true).enabled)
+        XCTAssertFalse(button(access: false).enabled)
+        XCTAssertFalse(button(modal: true).enabled)
+        XCTAssertFalse(WatchlistRefresh.allowed(preview: false, authorized: true, modal: false, empty: false, refreshing: true))
+        await list.refresh(authorized: true)
+        XCTAssertTrue(button().failing)
+        XCTAssertTrue(button().help.hasPrefix("请先设置 Twelve Data 密钥"))
+        XCTAssertTrue(button().help.contains("全部 2 个自选"))
+    }
+
+    @MainActor func testPortfolioRefreshPrioritizesHoldingsAndIncludesWatchOnlySymbols() async throws {
+        let probe = QuoteProbe()
+        let list = Watchlist(file: nil, client: WebClient { try await probe.respond($0) }, key: { "test" })
+        try list.replace([Position(symbol: "MSFT", shares: 0), Position(symbol: "AAPL", shares: 1)])
+        let wake = RefreshWake()
+        await wake.repeatChecks(interval: .seconds(15)) { dueOnly in
+            await list.refresh(authorized: true, dueOnly: dueOnly, visible: ["AAPL"])
+            return false
+        }
+        XCTAssertEqual(list.quotes["AAPL"]?.bars.last?.close, 125)
+        XCTAssertEqual(list.status, .rateLimited)
+        await list.refresh(authorized: true, visible: ["AAPL"])
+        let requests = await probe.symbols
+        XCTAssertEqual(requests, ["AAPL", "MSFT"])
+    }
+
     @MainActor func testRateLimitResumesAtDeferredSymbol() async throws {
         let probe = QuoteProbe()
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

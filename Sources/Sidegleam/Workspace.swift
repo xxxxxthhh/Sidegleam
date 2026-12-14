@@ -211,6 +211,60 @@ enum SectionID: Int, CaseIterable, Identifiable {
     func title(_ chinese: Bool) -> String {
         (chinese ? ["总览", "行情", "组合", "资讯", "财报", "待办", "预警"] : ["Overview", "Markets", "Portfolio", "News", "Earnings", "Tasks", "Alerts"])[id]
     }
+    /// Pages that show the watchlist refresh button (⌘R) without their own quote refresh. Markets keeps Refresh all.
+    /// Alerts refreshes the whole watchlist too; its rules still check only the selected scope.
+    var showsWatchlistRefresh: Bool { self == .overview || self == .portfolio || self == .alerts }
+}
+
+/// The Overview, Portfolio and Alerts "Refresh watchlist" button: the same manual request as Markets > Refresh all, for every
+/// watchlist symbol through the one refresh loop. The help names that scope, the enabled sources and the current Markets
+/// status, so a missing key or rate limit shows on the button itself.
+struct WatchlistRefresh {
+    let enabled: Bool
+    /// The Markets status line is a failure (missing key, rate limit, denied, partial, disk or Keychain error).
+    let failing: Bool
+    let help: String
+    let action: () -> Void
+
+    /// Never in a preview or without workspace access, never behind a workspace sheet or the settings popover, never
+    /// for an empty watchlist or while a refresh runs.
+    static func allowed(preview: Bool, authorized: Bool, modal: Bool, empty: Bool, refreshing: Bool) -> Bool {
+        !preview && authorized && !modal && !empty && !refreshing
+    }
+
+    @MainActor init(list: Watchlist, chinese: Bool, preview: Bool, authorized: Bool, modal: Bool, action: @escaping () -> Void) {
+        func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+        enabled = Self.allowed(preview: preview, authorized: authorized, modal: modal, empty: list.positions.isEmpty, refreshing: list.isRefreshing)
+        failing = ![.idle, .saved].contains(list.status)
+        let options = list.options
+        var sources = [tr("Twelve Data daily", "Twelve Data 日线")]
+        if options.regular { sources.append(tr("Twelve Data minutes", "Twelve Data 分时")) }
+        if options.extended { sources.append(tr("Twelve Data pre/after-hours", "Twelve Data 盘前盘后")) }
+        if options.night != .off { sources.append(tr("Alpaca overnight", "Alpaca 夜盘")) }
+        let scope = tr("Refresh quotes for all \(list.positions.count) watchlist symbols (⌘R) · Enabled sources: ",
+                       "刷新全部 \(list.positions.count) 个自选标的行情（⌘R）· 已启用数据源：") + sources.joined(separator: tr(", ", "、"))
+        let status = MarketPane.statusText(list, chinese: chinese)
+        help = failing ? status + "\n" + scope : scope + "\n" + status
+        self.action = action
+    }
+}
+
+struct WatchlistRefreshButton: View {
+    let chinese: Bool
+    let refresh: WatchlistRefresh
+
+    var body: some View {
+        Button(action: refresh.action) {
+            Label(chinese ? "刷新自选行情" : "Refresh watchlist",
+                  systemImage: refresh.failing ? "exclamationmark.arrow.triangle.2.circlepath" : "arrow.clockwise")
+                .lineLimit(1)
+        }
+        .controlSize(.small).fixedSize()
+        .disabled(!refresh.enabled)
+        .keyboardShortcut("r", modifiers: .command)
+        .help(refresh.help)
+        .accessibilityHint(refresh.help)
+    }
 }
 
 struct PersonalWorkspace: View {
