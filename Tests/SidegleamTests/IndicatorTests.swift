@@ -198,4 +198,22 @@ import Testing
         try restored.setIndicator("^SAMPLE", unit: nil)
         #expect(Watchlist(file: file, key: { nil }).indicators.isEmpty)
     }
+
+    @Test func temporaryInspectionPreservesGroupAndResumesRotation() throws {
+        let model = try Watchlist.syntheticIndicators()
+        var selection = MarketSelection()
+        selection.show(.stocks)
+        selection.focus("AAPL")
+        selection.inspect("^SAMPLE")
+        #expect(selection.selected == "AAPL")
+        #expect(!selection.members(model.positions, quotes: model.quotes).contains { $0.symbol == "^SAMPLE" })
+        selection.rotate(in: [], current: selection.indicator)
+        #expect(selection.indicator == nil && selection.selected == "AAPL")
+        selection.inspect("EUR/USD")
+        selection.rotate(in: ["MSFT", "AAPL"], current: selection.indicator)
+        #expect(selection.indicator == nil && selection.selected == "MSFT")
+        selection.inspect("BTC/USD")
+        selection.show(.indices)
+        #expect(selection.indicator == nil)
+    }
 }

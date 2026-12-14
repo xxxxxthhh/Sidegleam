@@ -360,4 +360,32 @@ struct IntradayTests {
         #expect(RefreshOptions(night: .overnight).source(stock(), at: now) == .alpaca(.overnight))
         #expect(throws: MarketFailure.invalidData) { try TickSource.alpaca(.boats).decode(data, response: response(), history: stock("MSFT"), now: now) }
     }
+
+    @Test func manualSelectionExpiresAfterThirtyMinutesUnlessExtended() {
+        var mode = MarketSelection()
+        let markets = [stock(), stock("HK", zone: "Asia/Hong_Kong")]
+        let now = instant("2026-12-14T15:30:00Z")
+        mode.select(.city(.hongKong), markets: markets, now: now)
+        mode.update(markets, now: now + 1799)
+        #expect(mode.manual)
+        mode.update(markets, now: now + 1800)
+        #expect(!mode.manual)
+        #expect(mode.current == .city(.newYork))
+        let morning = instant("2026-12-15T02:30:00Z")
+        mode.select(.city(.newYork), markets: markets, now: morning)
+        mode.update(markets, now: morning + 1900)
+        #expect(mode.manual)
+        mode.select(.city(.hongKong), markets: markets, now: morning + 1900)
+        #expect(!mode.manual)
+    }
+
+    @Test func prefersOpenMarketsThenVerifiedExtendedPrices() {
+        let positions = [Position(symbol: "AAPL", shares: 2), Position(symbol: "HK", shares: 0)]
+        let quotes = ["AAPL": stock(), "HK": stock("HK", zone: "Asia/Hong_Kong")]
+        let now = instant("2026-12-14T02:30:00Z")
+        let tick = IntradayQuote(symbol: "AAPL", currency: "USD", price: 103, timestamp: now, phase: .overnight, base: 100)
+        #expect(MarketSelection.rotation(positions, quotes: quotes, ticks: ["AAPL": tick], now: now) == ["HK"])
+        #expect(MarketSelection.rotation([positions[0]], quotes: quotes, ticks: ["AAPL": tick], now: now) == ["AAPL"])
+        #expect(MarketSelection.rotation([positions[0]], quotes: quotes, ticks: [:], now: now).isEmpty)
+    }
 }
