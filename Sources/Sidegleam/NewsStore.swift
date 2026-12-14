@@ -414,6 +414,27 @@ final class NewsStore {
         return source
     }
 
+    /// Adds several feed addresses with a single write. The whole batch is validated before anything changes. Addresses already
+    /// subscribed or repeated in the batch are skipped, so an all-duplicate batch returns no sources and writes nothing.
+    /// A failed write throws the original error and leaves the sources unchanged.
+    @discardableResult
+    func addSources(_ raws: [String]) throws -> [NewsSource] {
+        guard !invalidArchive else { throw CocoaError(.fileReadCorruptFile) }
+        let urls = try raws.map { try NewsSource.validatedFeedURL($0).absoluteString }
+        var known = Set(state.sources.map(\.url))
+        let stamp = now()
+        let added = urls.filter { known.insert($0).inserted }.map { NewsSource(id: UUID().uuidString, url: $0, title: nil, addedAt: stamp) }
+        guard !added.isEmpty else { return [] }
+        var next = state
+        next.sources += added
+        try persistence.save(next)
+        state = next
+        pendingWrite = false
+        storageError = nil
+        for source in added { status[source.id] = .idle }
+        return added
+    }
+
     func setTrackUpdates(_ enabled: Bool, sourceID: String) {
         guard loaded, !invalidArchive, !isRefreshing,
               let index = state.sources.firstIndex(where: { $0.id == sourceID }) else { return }
@@ -648,18 +669,28 @@ final class NewsStore {
         }
         for source in targets { status[source.id] = .loading }
         let fetcher = NewsFeedFetcher(client: client)
+        let limit = Self.refreshConcurrency
         refreshTask = Task { [weak self] in
             var successful = Set<String>()
+            let fetch: @Sendable (NewsSource) async -> (NewsSource, Result<ParsedFeed, NewsFeedError>?) = { source in
+                do { return (source, .success(try await fetcher.fetch(source))) }
+                catch let error as NewsFeedError { return (source, .failure(error)) }
+                catch is CancellationError { return (source, nil) }
+                catch { return (source, .failure(.transport(error.localizedDescription))) }
+            }
             await withTaskGroup(of: (NewsSource, Result<ParsedFeed, NewsFeedError>?).self) { group in
-                for source in targets {
-                    group.addTask {
-                        do { return (source, .success(try await fetcher.fetch(source))) }
-                        catch let error as NewsFeedError { return (source, .failure(error)) }
-                        catch is CancellationError { return (source, nil) }
-                        catch { return (source, .failure(.transport(error.localizedDescription))) }
+                // At most `limit` requests are in flight; each finished source starts the next queued one still subscribed.
+                var queue = targets.makeIterator()
+                var inFlight = 0
+                while !Task.isCancelled {
+                    while inFlight < limit, let source = queue.next() {
+                        guard self?.sources.contains(where: { $0.id == source.id }) == true else { continue }
+                        group.addTask { await fetch(source) }
+                        inFlight += 1
                     }
-                }
-                for await (source, result) in group {
+                    guard let finished = await group.next() else { break }
+                    let (source, result) = finished
+                    inFlight -= 1
                     guard !Task.isCancelled else { return }
                     self?.apply(result, for: source)
                     if case .success? = result { successful.insert(source.id) }
@@ -949,6 +980,8 @@ final class NewsStore {
     }
 
     static let displacedLimit = 500
+    /// Feed requests in flight during one refresh; a large batch from one host is fetched a few at a time.
+    static let refreshConcurrency = 6
     /// Displaced stories leave the queue seven days after discovery, matching the legacy pending retention.
     /// Stories saved before discovery times existed stay until ranked, evicted or their source is removed.
     static let pendingRetention: TimeInterval = 7 * 86400

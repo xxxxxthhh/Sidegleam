@@ -262,11 +262,11 @@ struct NewsView: View {
             NewsAISettingsSheet(chinese: chinese, store: store, onSave: store.updateAISettings)
         }
         .sheet(isPresented: $showingSymbolFeed) {
-            NewsSymbolFeedSheet(chinese: chinese, choices: NewsSymbolFeed.choices(positions), autoRefresh: store.autoRefresh,
-                                template: $symbolTemplate) { url in
-                let source = try store.addSource(url.absoluteString)
+            NewsSymbolFeedSheet(chinese: chinese, choices: NewsSymbolFeed.choices(positions), subscribed: Set(store.sources.map(\.url)),
+                                autoRefresh: store.autoRefresh, template: $symbolTemplate) { urls in
+                let added = try store.addSources(urls.map(\.absoluteString))
                 addError = nil
-                selection = .source(source.id)
+                if added.count == 1 { selection = .source(added[0].id) } else if !added.isEmpty { selection = .all }
             }
         }
     }
