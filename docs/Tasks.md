@@ -27,7 +27,7 @@ Two separate modes, chosen with a segmented control at the top. The app always o
 
 ## Data rules and limitations
 
-- Due dates are local calendar days (`yyyy-MM-dd`), not instants: no time zone shifts. Reminder due *times* are ignored; only the day is used. "Today" updates when the calendar day changes.
+- All-day dates keep their calendar day. Timed reminders use the local day and 24-hour clock. Within a group and priority, earlier days come first, then all-day entries before timed entries in time order. Overdue means a previous day. Local task copies retain only the local day.
 - Limits: title 200 characters, notes 2,000. Invalid due days are dropped.
 - Unreadable file: kept as `tasks.corrupt.json` and a new list starts. File from a newer version: left untouched, changes stay in memory with a warning.
 - No recurrence, subtasks, sorting options, multi-device sync or reminder alerts. Reminders mode lists incomplete items only and cannot create, edit or delete reminders. Write-back only toggles completion.

@@ -476,7 +476,7 @@ private struct RemindersPane: View {
             Spacer()
             PriorityBadge(priority: item.priorityLevel, chinese: chinese)
             if let l = dayLabel(item.dueDay, chinese: chinese) {
-                Text(l).font(.callout).foregroundStyle(group == .overdue ? Color.red : Color.secondary)
+                Text(l + (item.dueClock.map { " · " + $0 } ?? "")).font(.callout.monospacedDigit()).foregroundStyle(group == .overdue ? Color.red : Color.secondary)
             }
             Button(tr("Copy", "复制")) { copy([item]) }
                 .buttonStyle(.borderless)

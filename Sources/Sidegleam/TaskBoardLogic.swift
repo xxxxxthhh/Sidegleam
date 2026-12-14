@@ -76,7 +76,10 @@ protocol TaskBoardRow: Identifiable, Sendable {
     var isDone: Bool { get }
     var priorityLevel: TaskPriority { get }
     var sortStamp: Date { get }
+    var dueClock: String? { get }
 }
+
+extension TaskBoardRow { var dueClock: String? { nil } }
 
 enum DueGroup: Int, CaseIterable, Sendable {
     case overdue, today, tomorrow, upcoming, later, noDate, completed
@@ -124,6 +127,7 @@ enum TaskBoardLogic {
                     if a.priorityLevel != b.priorityLevel { return a.priorityLevel > b.priorityLevel }
                     let da = a.dueDay ?? "9999-99-99", db = b.dueDay ?? "9999-99-99"
                     if da != db { return da < db }
+                    if a.dueClock != b.dueClock { return (a.dueClock ?? "") < (b.dueClock ?? "") }
                     if a.sortStamp != b.sortStamp { return a.sortStamp < b.sortStamp }
                     return a.title < b.title
                 }

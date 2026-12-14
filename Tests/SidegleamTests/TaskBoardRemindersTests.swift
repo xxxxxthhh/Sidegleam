@@ -62,6 +62,32 @@ final class TaskBoardRemindersTests: XCTestCase {
                      priorityLevel: .none, sortStamp: Date(timeIntervalSince1970: 0))
     }
 
+    func testTimedDeadlineUsesLocalDayAndAllDayStaysFloating() {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = TimeZone(secondsFromGMT: 28800)!
+        var c = DateComponents(timeZone: .gmt, year: 2026, month: 12, day: 31, hour: 16, minute: 5)
+        let timed = ReminderItem.deadline(c, local: local)
+        XCTAssertEqual(timed.day, "2027-01-01")
+        XCTAssertEqual(timed.clock, "00:05")
+        c.hour = nil
+        c.minute = nil
+        let floating = ReminderItem.deadline(c, local: local)
+        XCTAssertEqual(floating.day, "2026-12-31")
+        XCTAssertNil(floating.clock)
+    }
+
+    func testMinimumPriorityAndClockOrderForCopy() {
+        var early = item("z"), late = item("a"), low = item("l")
+        early.dueClock = "09:10"
+        late.dueClock = "18:30"
+        early.priorityLevel = .medium
+        late.priorityLevel = .medium
+        low.priorityLevel = .low
+        let shown = TaskFilter(minimumPriority: .medium).apply([low, late, early])
+        XCTAssertEqual(TaskBoardLogic.grouped(shown, today: "2026-12-12").first?.rows.map(\.id), ["z", "a"])
+        XCTAssertEqual(ReminderCopy.eligible(from: shown, existing: TaskList()).count, 2)
+    }
+
     func testCreatingModelNeverPromptsOrFetches() {
         let p = FakeReminders(access: .notDetermined, items: [item("1")])
         let m = RemindersModel(provider: p)

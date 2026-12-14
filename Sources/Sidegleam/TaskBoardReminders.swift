@@ -23,6 +23,7 @@ struct ReminderItem: Identifiable, Hashable, Sendable, TaskBoardRow {
     var isDone: Bool
     var priorityLevel: TaskPriority
     var sortStamp: Date
+    var dueClock: String? = nil
 
     /// EventKit priority: 0 none, 1-4 high, 5 medium, 6-9 low.
     static func priority(fromEventKit value: Int) -> TaskPriority {
@@ -32,6 +33,17 @@ struct ReminderItem: Identifiable, Hashable, Sendable, TaskBoardRow {
         case 6...9: .low
         default: .none
         }
+    }
+
+    static func deadline(_ components: DateComponents?, local: Calendar = .current) -> (day: String?, clock: String?) {
+        guard let c = components, let day = dueDay(from: c) else { return (nil, nil) }
+        guard let hour = c.hour else { return (day, nil) }
+        var source = c.calendar ?? local
+        source.timeZone = c.timeZone ?? c.calendar?.timeZone ?? local.timeZone
+        guard (0..<24).contains(hour), (0..<60).contains(c.minute ?? 0), let instant = source.date(from: c),
+              source.component(.hour, from: instant) == hour else { return (day, nil) }
+        return (DayStamp.string(from: instant, calendar: local),
+                String(format: "%02d:%02d", local.component(.hour, from: instant), local.component(.minute, from: instant)))
     }
 
     static func dueDay(from components: DateComponents?) -> String? {
@@ -200,13 +212,15 @@ final class EventKitRemindersProvider: RemindersProviding {
         return await withCheckedContinuation { (cont: CheckedContinuation<[ReminderItem], Never>) in
             s.fetchReminders(matching: predicate) { reminders in
                 let mapped = (reminders ?? []).map { r in
-                    ReminderItem(id: r.calendarItemIdentifier,
+                    let due = r.dueDateComponents
+                    let deadline = ReminderItem.deadline(due)
+                    return ReminderItem(id: r.calendarItemIdentifier,
                                  title: r.title ?? "",
                                  listTitle: r.calendar?.title ?? "",
-                                 dueDay: ReminderItem.dueDay(from: r.dueDateComponents),
+                                 dueDay: deadline.day,
                                  isDone: r.isCompleted,
                                  priorityLevel: ReminderItem.priority(fromEventKit: r.priority),
-                                 sortStamp: r.creationDate ?? epoch)
+                                 sortStamp: r.creationDate ?? epoch, dueClock: deadline.clock)
                 }
                 cont.resume(returning: mapped)
             }
