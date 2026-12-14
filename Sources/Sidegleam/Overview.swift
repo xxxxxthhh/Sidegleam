@@ -1,132 +1,332 @@
 import SwiftUI
+import AppKit
 
-/// A local snapshot rebuilt on entry. No providers or credentials are consulted.
+enum BoardLayout {
+    static func reading(width: CGFloat, builtIn: Bool) -> Bool { builtIn || width < 1700 }
+    static func taskWidth(_ width: CGFloat, gap: CGFloat) -> CGFloat { min(560, max(420, (width - gap) * 0.38)) }
+    static func drawer(_ width: CGFloat) -> CGFloat { max(0, min(620, max(420, (width * 0.36).rounded()), width - 32)) }
+    static func columns(_ count: Int) -> Int {
+        guard count > 4 else { return 4 }
+        return (3 - count % 3) % 3 < (4 - count % 4) % 4 ? 3 : 4
+    }
+}
+
 struct Overview: View {
+    @Environment(\.marketAppearance) private var appearance
     let chinese: Bool
-    let positions: [Position]
-    let quotes: [String: QuoteHistory]
+    let list: Watchlist
+    let news: NewsStore
+    let briefing: BriefingStore
+    let preview: Bool
+    let reminders: RemindersModel
     @Binding var page: SectionID
-    @State private var headlines: [NewsItem] = []
-    @State private var tasks: [LocalTask] = []
-    @State private var issues = false
-    @State private var now = Date()
+    @Binding var tool: WorkspaceTool?
+    @Binding var market: MarketSelection
+    /// Markets card "Refresh watchlist" button (⌘R); nil hides it.
+    var refresh: WatchlistRefresh? = nil
+    @State private var board = TaskBoardModel()
+    @State private var taskTitle = ""
+    @State private var builtIn = false
+    @State private var route: Detail?
+    @State private var period = 63
+    @AppStorage("sidegleam.layout") private var layout = 0
+    private enum Detail { case stock(String), story(NewsItem) }
     private func t(_ en: String, _ zh: String) -> String { chinese ? zh : en }
-    private var stale: Int { quotes.values.filter { MarketData.isStale($0, at: now) }.count }
+    private var positions: [Position] { list.positions }
+    private var quotes: [String: QuoteHistory] { list.quotes }
+    private var tasks: [LocalTask] {
+        board.list.tasks.filter { !$0.isDone }.sorted { ($0.due ?? "9999") < ($1.due ?? "9999") }
+    }
+    private var headlines: [NewsItem] {
+        if preview {
+            let titles = chinese ? ["科技板块领涨，市场关注本周业绩", "零售商更新假日销售预期", "云服务支出进入新一轮增长周期"] : ["Technology leads ahead of earnings", "Retailers update holiday expectations", "Cloud spending enters a new cycle"]
+            return titles.map { NewsItem(id: $0, sourceID: "fixture", sourceTitle: t("Demo desk", "演示简报"), title: $0, link: nil, published: nil, snippet: "") }
+        }
+        return Array(news.items(for: nil).prefix(40))
+    }
     private func card<Content: View>(_ tab: SectionID, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button { page = tab } label: {
-                HStack {
-                    Label(tab.title(chinese), systemImage: tab.icon).font(.headline)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button { page = tab } label: {
+                    HStack {
+                        Label(tab.title(chinese), systemImage: tab.icon).font(.headline)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if tab == .markets, let refresh { WatchlistRefreshButton(chinese: chinese, refresh: refresh) }
+            }
             Divider()
             content()
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.background, in: .rect(cornerRadius: 18))
     }
 
     var body: some View {
-        let analysis = PortfolioAnalysis(positions: positions, quotes: quotes)
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(now, format: .dateTime.weekday(.wide).month(.wide).day()).font(.title.bold())
-                Spacer()
-                Text(t("Local snapshot", "本地快照")).foregroundStyle(.secondary)
-                Text(now, style: .time).monospacedDigit()
-                Button { load() } label: { Image(systemName: "arrow.clockwise") }.help(t("Reload local data", "重新读取本地数据"))
-            }
-            if issues { Text(t("Some local data could not be read.", "部分本地数据读取失败。")) }
-            HStack(spacing: 14) {
-                VStack(spacing: 14) {
-                    card(.markets) {
-                        if positions.isEmpty {
-                            Button(t("Add a symbol", "添加自选标的")) { page = .markets }.buttonStyle(.borderedProminent)
-                            Text(t("Add positions or import JSON in Markets, then connect a price source.", "在行情页添加持仓或导入 JSON，再连接行情服务。" )).foregroundStyle(.secondary)
-                        } else {
-                            ScrollView {
-                                LazyVStack(spacing: 12) {
-                                    ForEach(positions) { p in
-                                        HStack {
-                                            Text(p.symbol).bold().frame(width: 98, alignment: .leading)
-                                            Spacer()
-                                            if let q = quotes[p.symbol], let bar = q.bars.last {
-                                                let prior = q.bars.dropLast().last?.close
-                                                let change = prior.map { (bar.close / $0 - 1) * 100 }
-                                                let color: Color = (change ?? 0) >= 0 ? .teal : .red
-                                                PriceChart(prices: q.bars.suffix(21).map(\.close), tint: color, compact: true, chinese: chinese, currency: q.currency)
-                                                Spacer()
-                                                VStack(alignment: .trailing) {
-                                                    Text(bar.close.formatted() + " " + q.currency)
-                                                    Text(bar.day).font(.caption).foregroundStyle(.secondary)
-                                                }
-                                                Text(change.map { String(format: "%+.2f%%", $0) } ?? "—").foregroundStyle(color).frame(width: 79, alignment: .trailing)
-                                            } else { Text(t("No quote", "暂无报价")).foregroundStyle(.secondary) }
-                                        }.monospacedDigit()
-                                    }
-                                }
-                            }
-                        }
-                        Text(t("\(quotes.count) priced · \(stale) potentially stale", "已报价 \(quotes.count) · 可能过期 \(stale)")).font(.caption).foregroundStyle(.secondary)
+        GeometryReader { box in
+            let reading = layout == 1 || (layout == 0 && BoardLayout.reading(width: box.size.width, builtIn: builtIn))
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 16) {
+                    Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(Locale(identifier: chinese ? "zh_Hans" : "en_US")))).font(.title.bold())
+                    Spacer()
+                    ForEach(WorkspaceTool.allCases) { item in
+                        Button { tool = item } label: { Label(item.name(chinese), systemImage: item.icon) }
                     }
-                    card(.portfolio) {
-                        if analysis.segments.isEmpty { Text(t("No priced positions yet", "暂无已报价持仓")).foregroundStyle(.secondary) }
-                        ScrollView {
-                            ForEach(analysis.segments) { segment in
-                                HStack {
-                                    Text(segment.currency).bold()
-                                    Spacer()
-                                    Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
-                                }
-                            }
-                        }
-                        if !analysis.unassigned.isEmpty { Text(t("Partial coverage", "仅涵盖部分持仓")).foregroundStyle(.orange) }
-                    }.frame(height: 180)
+                    Picker(t("Layout", "布局"), selection: $layout) {
+                        Text(t("Auto", "自动")).tag(0)
+                        Text(t("Reading", "阅读")).tag(1)
+                        Text(t("Board", "看板")).tag(2)
+                    }.labelsHidden().fixedSize()
                 }
-                VStack(spacing: 14) {
-                    card(.news) {
-                        if headlines.isEmpty { Text(t("Add and refresh an HTTPS feed in News.", "前往资讯页添加并刷新 HTTPS 订阅源。" )).foregroundStyle(.secondary) }
-                        ScrollView {
-                            ForEach(headlines) { item in
-                                Button { page = .news } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(item.title).font(.headline).lineLimit(2)
-                                        Text(item.sourceTitle).font(.caption).foregroundStyle(.secondary)
-                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
-                                }.buttonStyle(.plain)
-                            }
-                        }
+                if reading {
+                    HStack(spacing: 14) {
+                        VStack(spacing: 14) { markets; portfolio.frame(height: 152) }
+                        VStack(spacing: 14) { stories; todos }
+                            .frame(width: BoardLayout.taskWidth(box.size.width - 40, gap: 14))
                     }
-                    card(.tasks) {
-                        if tasks.isEmpty { Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary) }
-                        ScrollView {
-                            ForEach(tasks) { task in
-                                HStack {
-                                    Image(systemName: "circle").foregroundStyle(.secondary)
-                                    Text(task.title).lineLimit(1)
-                                    Spacer()
-                                    Text(task.due ?? "").font(.caption.monospacedDigit())
-                                }.padding(.vertical, 3)
-                            }
-                        }
+                } else {
+                    let contentWidth = box.size.width - 68
+                    HStack(spacing: 14) {
+                        VStack(spacing: 14) { markets; portfolio.frame(height: 194) }.frame(width: contentWidth * 0.435)
+                        stories
+                        todos.frame(width: max(255, contentWidth * 0.225))
                     }
                 }
+            }.padding(20)
+            if let route {
+                Color.black.opacity(0.25).onTapGesture { self.route = nil }
+                drawer(route).frame(width: BoardLayout.drawer(box.size.width))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing).transition(.move(edge: .trailing))
             }
-        }.padding(20).onAppear(perform: load)
+        }
+        .onAppear {
+            guard !preview else { return }
+            detectDisplay()
+            news.loadIfNeeded()
+            board.loadIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { _ in detectDisplay() }
     }
 
-    private func load() {
-        now = .now
-        issues = false
-        do {
-            let news = try NewsPersistence.live().load()
-            headlines = Array(news.cache.values.flatMap(\.items).sorted { ($0.published ?? .distantPast) > ($1.published ?? .distantPast) }.prefix(20))
-        } catch { issues = true }
-        do {
-            let file = try TaskStore.defaultURL()
-            let entries = try TaskStore(url: file).load()
-            tasks = entries.filter { !$0.isDone }.sorted { ($0.due ?? "9999") < ($1.due ?? "9999") }
-        } catch { issues = true }
+    private func detectDisplay() {
+        if let id = NSApp.mainWindow?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            builtIn = CGDisplayIsBuiltin(id.uint32Value) != 0
+        }
+    }
+
+    private var markets: some View {
+        card(.markets) {
+            if positions.isEmpty {
+                Button(t("Add a symbol", "添加自选标的")) { page = .markets }.buttonStyle(.borderedProminent)
+                Text(t("Start in Markets with a symbol or a positions file.", "前往行情页添加代码或导入持仓。"))
+                    .foregroundStyle(.secondary)
+            } else {
+                TimelineView(.periodic(from: .now, by: 30)) { tick in
+                    ScrollView {
+                        let columns = Array(repeating: GridItem(.flexible(), spacing: 9), count: BoardLayout.columns(positions.count))
+                        LazyVGrid(columns: columns, spacing: 9) {
+                            ForEach(positions) { p in tile(p, now: tick.date) }
+                        }
+                    }
+                    let status = Self.quoteStatus(quotes.values, at: tick.date)
+                    Text(t("\(status.priced) priced · \(status.stale) may be stale · \(status.unknown) lack holiday calendars", "已报价 \(status.priced) · 日线可能过期 \(status.stale) · 日历有限 \(status.unknown)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// Markets card summary. Session-calendar equities (`SessionDaily`) count as calendar covered and are priced only when
+    /// their latest displayed close is finite and positive; only priced ones enter the stale count, from the shared daily
+    /// check. Placeholder-only series and an invalid latest real close are neither priced nor stale. Other quotes keep
+    /// their original counts.
+    static func quoteStatus(_ quotes: some Collection<QuoteHistory>, at now: Date) -> (priced: Int, stale: Int, unknown: Int) {
+        var priced = 0, stale = 0, unknown = 0
+        for q in quotes {
+            if MarketData.coversSessionDaily(q, at: now) {
+                guard let close = MarketData.latestDisplayBar(q, at: now)?.close, close.isFinite, close > 0 else { continue }
+                priced += 1
+                if MarketData.dailyIssue(q, at: now) != nil { stale += 1 }
+                continue
+            }
+            priced += 1
+            if MarketCalendar(q) != nil && MarketData.isStale(q, at: now) { stale += 1 }
+            if !q.isPair && MarketCalendar(q) == nil { unknown += 1 }
+        }
+        return (priced, stale, unknown)
+    }
+
+    /// The last `count` daily rows a card may show: session-calendar equities skip placeholders and rows after today.
+    static func recentBars(_ q: QuoteHistory, count: Int, at now: Date) -> [DailyPrice] {
+        SessionDaily(q, at: now).map { $0.tail(q, count: count) } ?? Array(q.bars.suffix(count))
+    }
+
+    /// What a tile or the detail drawer shows: recent rows, the mark and the daily row's date. Other quotes keep the
+    /// original rule (a valid tick, else the last row). Session-calendar equities price from a valid tick, else from a finite
+    /// positive latest displayed close; an invalid latest real close is no quote and never falls back to an earlier
+    /// session. Their chart rows drop invalid closes. Nil means no quote.
+    static func cardMark(_ q: QuoteHistory, tick: IntradayQuote?, count: Int, at now: Date) -> (bars: [DailyPrice], price: Double, day: String?)? {
+        let bars = recentBars(q, count: count, at: now)
+        guard MarketData.coversSessionDaily(q, at: now) else {
+            guard let last = bars.last else { return nil }
+            return (bars, tick?.price ?? last.close, last.day)
+        }
+        let last = bars.last.flatMap { $0.close.isFinite && $0.close > 0 ? $0 : nil }
+        guard let price = tick?.price ?? last?.close else { return nil }
+        return (bars.filter { $0.close.isFinite && $0.close > 0 }, price, last?.day)
+    }
+
+    private func tile(_ p: Position, now: Date) -> some View {
+        Button { period = 63; route = .stock(p.symbol) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(p.symbol).font(.headline).lineLimit(1).help(p.symbol)
+                let tick = quotes[p.symbol].flatMap { q in list.ticks[p.symbol].flatMap { $0.valid(for: q, at: now) ? $0 : nil } }
+                if let q = quotes[p.symbol], let mark = Self.cardMark(q, tick: tick, count: 21, at: now) {
+                    // Session calendar: the day change comes from MarketMark, so a missing prior session is never skipped over.
+                    let change = tick?.changePercent ?? (MarketData.coversSessionDaily(q, at: now)
+                        ? MarketMark(q, tick: nil, now: now)?.percent(.day)
+                        : q.bars.last.flatMap { last in q.bars.dropLast().last.map { (last.close / $0.close - 1) * 100 } })
+                    let color = appearance.signed(change)
+                    Text(mark.price.formatted() + " " + q.displayUnit(chinese: chinese)).lineLimit(1).minimumScaleFactor(0.65)
+                    PriceChart(prices: mark.bars.map(\.close), tint: appearance.chart(change), compact: true, chinese: chinese, currency: q.chartCurrency)
+                    Text(change.map { String(format: "%+.2f%%", $0) } ?? "—").foregroundStyle(color).bold()
+                    Text(tick?.phase.label(chinese: chinese) ?? mark.day ?? "—").font(.caption).foregroundStyle(.secondary)
+                } else { Text(t("No quote", "暂无报价")).foregroundStyle(.secondary) }
+            }.monospacedDigit().padding(10).frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
+                .background(.secondary.opacity(0.07), in: .rect(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+
+    private var portfolio: some View {
+        let analysis = PortfolioAnalysis.snapshot(positions: positions, quotes: quotes)
+        return card(.portfolio) {
+            if analysis.segments.isEmpty { Text(t("No priced positions yet", "暂无已报价持仓")).foregroundStyle(.secondary) }
+            ScrollView {
+                ForEach(analysis.segments) { segment in
+                    HStack {
+                        Text(segment.currency).bold()
+                        Spacer()
+                        Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
+                        Text(segment.gain.map { String(format: "%+.2f", $0) } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !analysis.unassigned.isEmpty { Text(t("Partial coverage", "仅涵盖部分持仓")).foregroundStyle(.orange) }
+        }
+    }
+
+    private var stories: some View {
+        card(.news) {
+            if let latest = briefing.entries.first {
+                Button { tool = .briefing } label: {
+                    Label(latest.digest, systemImage: "text.book.closed").lineLimit(2).multilineTextAlignment(.leading)
+                }.buttonStyle(.plain)
+            }
+            if headlines.isEmpty { Text(t("Add a public RSS or Atom feed in News.", "前往资讯页添加公开 RSS 或 Atom 订阅源。" )).foregroundStyle(.secondary) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(headlines) { item in
+                        Button { route = .story(item) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                                HStack {
+                                    Text(item.sourceTitle).lineLimit(1)
+                                    Spacer()
+                                    if let date = item.published { Text(date, style: .relative) }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+
+    private var todos: some View {
+        card(.tasks) {
+            if preview {
+                ReminderProgressBar(progress: ReminderProgress(done: 3, pending: 0, overdue: 1, due: 2), chinese: chinese)
+            } else if let progress = reminders.progress {
+                ReminderProgressBar(progress: progress, chinese: chinese, scope: reminders.listIDs == nil ? nil : t("Filtered reminders", "已筛选提醒"))
+            }
+            if preview {
+                ForEach(chinese ? ["复核财报日历", "整理观察名单"] : ["Review earnings calendar", "Update watchlist"], id: \.self) { title in
+                    Label(title, systemImage: "circle")
+                }
+            } else {
+                TextField(t("Add a task and press Return", "输入任务，回车添加"), text: $taskTitle)
+                    .textFieldStyle(.roundedBorder).onSubmit {
+                        if board.add(title: taskTitle, due: nil, priority: .none) { taskTitle = "" }
+                    }
+                if board.notice != nil { Text(t("Check task storage in Tasks", "请前往待办页检查存储状态")).foregroundStyle(.orange) }
+                if tasks.isEmpty { Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary) }
+                ScrollView {
+                    ForEach(tasks) { task in
+                        HStack {
+                            Button { board.setCompleted(task.id, true) } label: { Image(systemName: "circle") }
+                                .buttonStyle(.plain).help(t("Complete", "标为完成"))
+                            Text(task.title).lineLimit(2)
+                            Spacer()
+                            Text(task.due ?? "").font(.caption.monospacedDigit())
+                        }.padding(.vertical, 4)
+                    }
+                }
+                if board.list.undo != nil { Button(t("Undo", "撤销")) { board.undo() } }
+            }
+        }
+    }
+
+    @State private var removing: SavedNewsItem?
+
+    private func drawer(_ detail: Detail) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(t("Details", "详情")).font(.headline)
+                Spacer()
+                Button(t("Close", "关闭")) { route = nil }.keyboardShortcut(.cancelAction)
+            }
+            Divider()
+            switch detail {
+            case .stock(let symbol):
+                Text(symbol).font(.largeTitle.bold())
+                let now = Date.now
+                if let history = quotes[symbol], let mark = Self.cardMark(history, tick: nil, count: period, at: now) {
+                    Text(mark.price.formatted() + " " + history.displayUnit(chinese: chinese) + "  ·  " + (mark.day ?? "—")).font(.headline)
+                    Picker("", selection: $period) {
+                        ForEach([21, 63, 252], id: \.self) { Text(String($0) + t("D", "日")).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                    let bars = mark.bars
+                    PriceChart(prices: bars.map(\.close), tint: appearance.chart((bars.last?.close ?? 0) - (bars.first?.close ?? 0)), compact: false, chinese: chinese, currency: history.chartCurrency, dates: bars.map(\.day))
+                    if !history.isIndex, let position = positions.first(where: { $0.id == symbol }) {
+                        LabeledContent(history.symbol == CurrencyPair.gold ? t("Troy ounces", "金衡盎司") : history.isPair ? t("Base units", "基础币数量") : t("Shares", "股数"), value: position.shares.formatted())
+                        LabeledContent(history.isPair ? t("Cost per unit", "单位成本") : t("Cost per share", "每股成本"), value: position.cost?.formatted() ?? "—")
+                    }
+                } else if let history = quotes[symbol], MarketData.coversSessionDaily(history, at: now) {
+                    // Session calendar: placeholders only or an invalid latest real close. No earlier session is shown instead.
+                    Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+                }
+                Button(t("Open in Markets", "在行情中查看")) { market.reveal(symbol); page = .markets }
+            case .story(let item):
+                Text(item.title).font(.title2.bold())
+                Text(item.sourceTitle).foregroundStyle(.secondary)
+                ScrollView { Text(item.snippet).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                HStack {
+                    if let url = item.openableURL { Link(t("Open source", "查看原文"), destination: url) }
+                    Spacer()
+                    NewsActions.copyButton(item.title, chinese: chinese)
+                    Button(news.savedItem(NewsRankedMember(item: item)) != nil ? t("Unsave…", "取消收藏…") : t("Save", "收藏")) {
+                        if let saved = news.savedItem(NewsRankedMember(item: item)) { removing = saved }
+                        else { news.saveStory(NewsRankedMember(item: item)) }
+                    }
+                    .confirmUnsave($removing, store: news, chinese: chinese)
+                }
+                if news.storageError != nil {
+                    Label(t("News storage error. Check News for details.", "新闻存储出错，请在新闻页查看详情。"), systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 0)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(.regularMaterial)
     }
 }

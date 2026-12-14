@@ -2,6 +2,48 @@ import Foundation
 import Testing
 @testable import Sidegleam
 
+struct BoardLayoutTests {
+    @Test func prefersReadingOnBuiltInDisplays() {
+        #expect(BoardLayout.reading(width: 2200, builtIn: true))
+        #expect(BoardLayout.reading(width: 1699, builtIn: false))
+        #expect(!BoardLayout.reading(width: 1700, builtIn: false))
+        for width: CGFloat in [1044, 1224, 1456, 1672] {
+            let tasks = BoardLayout.taskWidth(width, gap: 20)
+            #expect((420...560).contains(tasks))
+            #expect(width - tasks - 20 >= 600)
+        }
+    }
+
+    @Test func fullWatchlistSnapshotMatchesDailyValuation() throws {
+        let positions = (0..<100).map { Position(symbol: "F" + String($0), shares: Double($0 + 1), cost: 80) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let bars = (0..<500).map { offset in
+            DailyPrice(day: DayStamp.string(from: Date(timeIntervalSince1970: Double(1700000000 + offset * 86400)), calendar: calendar), close: 100 + Double(offset))
+        }
+        let quotes = Dictionary(uniqueKeysWithValues: positions.map { p in
+            (p.symbol, QuoteHistory(symbol: p.symbol, currency: "USD", timezone: "America/New_York", bars: bars, fetchedAt: .now))
+        })
+        let clock = ContinuousClock()
+        let start = clock.now
+        let full = try #require(PortfolioAnalysis(positions: positions, quotes: quotes).segments.first)
+        let then = clock.now
+        let compact = try #require(PortfolioAnalysis.snapshot(positions: positions, quotes: quotes).segments.first)
+        print("Portfolio fixture 100 x 500, full \(start.duration(to: then)), snapshot \(then.duration(to: clock.now))")
+        #expect(full.netValue == compact.netValue)
+        #expect(full.gain == compact.gain)
+        #expect(compact.pricedCount == 100)
+    }
+
+    @Test func preservesLegacyTileAndDrawerBounds() {
+        #expect((1...10).map(BoardLayout.columns) == [4,4,4,4,3,3,4,4,3,4])
+        #expect(BoardLayout.drawer(20) == 0)
+        #expect(BoardLayout.drawer(400) == 368)
+        #expect(BoardLayout.drawer(1100) == 420)
+        #expect(BoardLayout.drawer(1920) == 620)
+    }
+}
+
 private actor MarketRecorder {
     private var nextDay = false
     func advanceDay() { nextDay = true }

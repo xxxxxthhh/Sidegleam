@@ -789,7 +789,8 @@ struct PersonalWorkspace: View {
 
     @ViewBuilder private var content: some View {
         switch page {
-        case .overview: Overview(chinese: chinese, positions: list.positions, quotes: list.quotes, page: $page)
+        case .overview: Overview(chinese: chinese, list: list, news: news, briefing: briefing, preview: isPreview, reminders: reminders, page: $page, tool: $tool, market: $market,
+                                 refresh: watchlistRefresh)
         case .markets:
             MarketPane(chinese: chinese, list: list, refresh: refreshWatchlist,
                        retryDaily: { await retryDaily($0) }, automatic: $automatic, market: $market, windowVisible: windowVisible, previewLayout: previewLayout,

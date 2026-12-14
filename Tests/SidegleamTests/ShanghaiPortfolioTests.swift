@@ -568,4 +568,94 @@ struct ShanghaiPortfolioTests {
             #expect(valuation(snapshot) == valuation(analysis), "\(name)")
         }
     }
+
+    @Test func companyDrawerPriceAndWeightUseTheRealSessionOrValidTick() throws {
+        let quotes = springQuotes()
+        let live = CompanyPrices(symbol: "600000", positions: springPositions, quotes: quotes,
+                                 ticks: ["600000": liveTick], now: springNow)
+        #expect(live.tick?.price == 22 && live.hadTick)
+        #expect(live.position?.shares == 150 && live.position?.marketValue == 3300)
+        #expect(approx(live.weight, 3300.0 / 3700 * 100))
+        #expect(live.excludedSymbols == ["600999"] && live.excludedInCurrency == 1)
+        let short = CompanyPrices(symbol: "601000", positions: springPositions, quotes: quotes,
+                                  ticks: ["600000": liveTick], now: springNow)
+        #expect(short.tick == nil && short.position?.marketValue == -400)
+        #expect(approx(short.weight, 400.0 / 3700 * 100))
+        let unpriced = CompanyPrices(symbol: "600999", positions: springPositions, quotes: quotes, ticks: [:], now: springNow)
+        #expect(unpriced.position?.shares == 300 && unpriced.position?.marketValue == nil && unpriced.weight == nil)
+
+        for ticks in [[:], ["600000": staleTick], ["600000": placeholderBaseTick]] as [[String: IntradayQuote]] {
+            let prices = CompanyPrices(symbol: "600000", positions: springPositions, quotes: quotes, ticks: ticks, now: springNow)
+            #expect(prices.tick == nil)
+            #expect(prices.position?.marketValue == 3150, "\(ticks.count)")
+            #expect(approx(prices.weight, 3150.0 / 3550 * 100), "\(ticks.count)")
+            #expect(prices.excludedSymbols == ["600999"] && prices.excludedInCurrency == 1)
+        }
+        // Extreme tail on a closure day: the drawer marks the real 02-13 session.
+        let closed = CompanyPrices(symbol: "600000", positions: extremePositions, quotes: extremeQuotes(), ticks: [:], now: extremeNow)
+        #expect(closed.position?.marketValue == 3150 && approx(closed.weight, 3150.0 / 3550 * 100))
+        #expect(closed.excludedSymbols.isEmpty && closed.excludedInCurrency == 0)
+    }
+
+    // MARK: Markets card status
+
+    @MainActor @Test func overviewQuoteStatusNeverCountsUnpricedShanghaiQuotes() throws {
+        func counts(_ quotes: [QuoteHistory], _ now: Date) -> [Int] {
+            let status = Overview.quoteStatus(quotes, at: now)
+            return [status.priced, status.stale, status.unknown]
+        }
+        let healthy = shanghai("600000", [bar("2026-09-29", 11), bar("2026-09-30", 12), bar("2026-10-01", 99)],
+                               fetched: "2026-09-30T07:05:00Z")
+        let placeholders = shanghai("600999", junk(calendarDays("2026-10-01", "2026-10-05"), from: 95), fetched: "2026-10-05T03:00:00Z")
+        let zero = shanghai("600555", [bar("2026-09-29", 11), bar("2026-09-30", 0), bar("2026-10-01", 99)],
+                            fetched: "2026-09-30T07:05:00Z")
+        let notANumber = shanghai("600556", [bar("2026-09-29", 11), bar("2026-09-30", .nan), bar("2026-10-03", 97)],
+                                  fetched: "2026-09-30T07:05:00Z")
+        let invalidAndFuture = shanghai("600557", [bar("2026-09-29", 11), bar("2026-09-30", 0), bar("2026-10-09", 50)],
+                                        fetched: "2026-09-30T07:05:00Z")
+        let future = shanghai("600444", [bar("2026-09-29", 11), bar("2026-09-30", 12), bar("2026-10-09", 50)],
+                              fetched: "2026-09-30T07:05:00Z")
+        let behind = shanghai("600333", [bar("2026-09-28", 10), bar("2026-09-29", 11)], fetched: "2026-09-29T07:05:00Z")
+        let newYork = listing("ABC", "USD", "America/New_York", [bar("2026-10-01", 100), bar("2026-10-02", 101)],
+                              fetched: "2026-10-02T21:05:00Z")
+        // No exchange timetable: priced and calendar unknown (Seoul 2026 is now a KRX session-table equity).
+        let london = listing("SYNTH", "GBP", "Europe/London", [bar("2026-10-02", 5), bar("2026-10-03", 6)])
+
+        #expect(MarketData.dailyIssue(healthy, at: closureNow) == nil)
+        #expect(MarketData.dailyIssue(future, at: closureNow) == .unverified)
+        #expect(MarketData.dailyIssue(behind, at: closureNow) == .missing("2026-09-30"))
+        #expect(MarketData.dailyIssue(newYork, at: closureNow) == nil)
+        // Placeholder-only and invalid-last-row quotes are neither priced nor counted in the priced stale figure.
+        for unpriced in [placeholders, zero, notANumber, invalidAndFuture] {
+            #expect(counts([unpriced], closureNow) == [0, 0, 0], "\(unpriced.symbol)")
+        }
+        #expect(counts([healthy], closureNow) == [1, 0, 0])
+        // A future row over valid history: priced, and stale because the raw cache is unverified.
+        #expect(counts([future], closureNow) == [1, 1, 0])
+        #expect(counts([behind], closureNow) == [1, 1, 0])
+        let all = [healthy, placeholders, zero, notANumber, invalidAndFuture, future, behind, newYork, london]
+        #expect(counts(all, closureNow) == [5, 2, 1])
+        // Control: outside the covered year a Shanghai quote keeps the original counts.
+        let old = shanghai("600000", [bar("2025-12-06", 99)], fetched: "2025-12-06T12:00:00Z")
+        #expect(counts([old], at("2025-12-09T02:00:00Z")) == [1, 0, 1])
+    }
+
+    // MARK: Cache integrity
+
+    @Test func pricingNeverRewritesTheCachedHistories() throws {
+        var quotes = springQuotes()
+        quotes.merge(benchmarkQuotes()) { first, _ in first }
+        let before = try encoded(quotes)
+        let rawDays = quotes.mapValues { $0.bars.map(\.day) }
+        let ticks = ["600000": liveTick]
+        _ = full(springPositions, quotes, now: springNow, ticks: ticks)
+        _ = PortfolioAnalysis.snapshot(positions: springPositions, quotes: quotes, ticks: ticks, now: springNow)
+        _ = CompanyPrices(symbol: "600000", positions: springPositions, quotes: quotes, ticks: ticks, now: springNow)
+        _ = full([lot("CNYNA", 10), lot("600100", 0)], quotes, now: benchmarkNow, benchmark: "600100")
+        let after = try encoded(quotes)
+        #expect(after == before)
+        #expect(quotes.mapValues { $0.bars.map(\.day) } == rawDays)
+        #expect(quotes["600000"]?.bars.map(\.day).contains("2026-02-25") == true)
+        #expect(quotes["600100"]?.bars.count == benchmarkRows.count)
+    }
 }
