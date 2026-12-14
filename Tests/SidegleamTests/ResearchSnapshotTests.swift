@@ -204,6 +204,11 @@ final class ResearchSnapshotTests: XCTestCase {
         event.fiscalPeriod = "Q1 FY2026"
         XCTAssertEqual(ResearchCoverage.assess(saved, report: event, today: day), .unverified)
         XCTAssertTrue(remote.plan(for: copy).monitorGroups.isEmpty)
+        var draft = ResearchMonitorDraft(editing: saved)
+        draft.latest = "Another note"
+        XCTAssertEqual(try draft.build(newID: "unused").sourceReading, expected.sourceReading)
+        draft.trigger += " changed"
+        XCTAssertNil(try draft.build(newID: "unused").sourceReading)
         for date in [nil, "2026-04-09", day, "2099-01-01"] {
             row.monitoring[0].readingAsOf = date
             row.monitoring[0].latest = "Conflicting update"
