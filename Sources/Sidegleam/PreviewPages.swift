@@ -36,6 +36,17 @@ private final class HealthRetryScript: @unchecked Sendable {
 /// Regression fixtures for views that normally load personal archives.
 /// Only temporary files created here are opened. All transports and notifications are disabled.
 @MainActor struct PreviewPages {
+    static var sampleYields: [TreasuryDay] {
+        (0..<63).map { i -> TreasuryDay in
+            let offset = (62 - i) + (62 - i) / 5 * 2
+            let date = Date(timeIntervalSince1970: 1_797_024_600 - Double(offset) * 86400)
+            let ten = 4.2 + 0.17 * sin(Double(i) / 6) + 0.03 * cos(Double(i))
+            let two = ten - 0.18 - 0.29 * sin(Double(i) / 9)
+            let rates = [2: two, 5: ten - 0.11, 10: ten, 30: ten + 0.42].mapValues { ($0 * 100).rounded() / 100 }
+            return TreasuryDay(day: String(date.ISO8601Format().prefix(10)), rates: rates)
+        }
+    }
+
     /// Synthetic health-retry watchlist on Monday 2026-12-14, New York regular session, driven through the real refresh
     /// paths with a scripted in-process client (fixed key text, no network, no saved archive):
     /// 10:20:45 EST everything loads; 10:30:45 READY's daily request and DUAL's minute request fail (HTTP 503, one-minute

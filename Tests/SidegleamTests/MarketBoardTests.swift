@@ -3,6 +3,31 @@ import Testing
 @testable import Sidegleam
 
 struct MarketBoardTests {
+    @Test func positionDraftReviewIsBoundToDestinationAndHoldingFields() throws {
+        let original = Position(symbol: "ABC", shares: -2, cost: 95, since: "2026-01-02")
+        var draft = PositionDraft(original)
+        draft.symbol = " abc "
+        let unchanged = try draft.validated(from: original, reviewed: nil)
+        #expect(unchanged == original)
+        draft.symbol = "ABC:TSX"
+        #expect(throws: PositionFile.Issue.invalid) { try draft.validated(from: original, reviewed: nil) }
+        let accepted = draft
+        let moved = try draft.validated(from: original, reviewed: accepted)
+        #expect(moved.symbol == "ABC:TSX" && moved.since == original.since)
+        draft.cost = "94"
+        #expect(throws: PositionFile.Issue.invalid) { try draft.validated(from: original, reviewed: accepted) }
+        draft.symbol = "XYZ"
+        draft.cost = accepted.cost
+        #expect(throws: PositionFile.Issue.invalid) { try draft.validated(from: original, reviewed: accepted) }
+        draft.shares = "0"
+        #expect(throws: PositionFile.Issue.invalid) { try draft.validated(from: original, reviewed: draft) }
+        draft.watchOnly()
+        let watch = try draft.validated(from: original, reviewed: nil)
+        #expect(watch == Position(symbol: "XYZ", shares: 0))
+        #expect(original.shares == -2 && original.cost == 95 && original.since != nil)
+        #expect(!accepted.needsReview(from: Position(symbol: "", shares: 0)))
+    }
+
     @MainActor @Test func openingDatesRoundTripAndChangeOnlyHoldingYTD() throws {
         let json = #"[{"symbol":"ABC","shares":2,"cost":90,"since":"2026-01-02"},{"symbol":"BAD","shares":1,"since":"2026-02-29"},{"symbol":"TYPE","shares":2,"since":4},{"symbol":"OLD","shares":1}]"#
         let review = try PositionImport(Data(json.utf8))
@@ -110,6 +135,55 @@ struct MarketBoardTests {
         #expect(live.segments.first?.byDailyImpact.first?.extendedChange == -10)
         #expect(live.segments.first?.day.value == -10)
         #expect(board(early, age: 1201).segments.first?.byDailyImpact.first?.extendedChange == nil)
+    }
+
+    @MainActor @Test func extendedMoveNeverReplacesRegularContribution() throws {
+        let list = try Watchlist.syntheticExtendedContribution()
+        let time = try #require(list.ticks["SHORT"]?.timestamp)
+        var quotes = list.quotes
+        func group() throws -> MarketBoard.Segment {
+            try #require(MarketBoard(list.positions, quotes: quotes, ticks: list.ticks, basis: .day, now: time).segments.first)
+        }
+        let full = try group()
+        let short = try #require(full.byDailyImpact.first)
+        let company = CompanyPrices(symbol: "SHORT", positions: list.positions, quotes: quotes, ticks: list.ticks, now: time)
+        #expect(short.id == "SHORT" && short.net == -170 && short.gain == 10)
+        #expect(short.day == -20 && short.extendedChange == 50 && company.regularMove?.contribution == short.day)
+        #expect(full.change.value == -10 && full.day.covered == 2)
+        quotes["SHORT"] = QuoteHistory(symbol: "SHORT", currency: "USD", timezone: "America/New_York",
+                                       bars: [DailyPrice(day: "2026-10-23", close: 110)], fetchedAt: time - 600)
+        let partial = try group()
+        #expect(partial.day.covered == 1 && partial.day.value == 10)
+        #expect(partial.byDailyImpact.last?.extendedChange == 50 && partial.byDailyImpact.last?.day == nil)
+    }
+
+    @MainActor @Test func expiredAfterHoursNeverBridgesAMissingRegularClose() throws {
+        let list = try Watchlist.syntheticExtendedContribution()
+        let tick = try #require(list.ticks["SHORT"])
+        var quotes = list.quotes
+        quotes["SHORT"] = QuoteHistory(symbol: "SHORT", currency: "USD", timezone: "America/New_York",
+                                       bars: [.init(day: "2026-10-21", close: 100), .init(day: "2026-10-23", close: 110)],
+                                       fetchedAt: tick.timestamp - 600)
+        for age in [1200.0, 1201.0] {
+            let time = tick.timestamp + age
+            let board = MarketBoard(list.positions, quotes: quotes, ticks: list.ticks, basis: .day, now: time)
+            let group = try #require(board.segments.first)
+            let short = try #require(group.byDailyImpact.last)
+            let company = CompanyPrices(symbol: "SHORT", positions: list.positions, quotes: quotes, ticks: list.ticks, now: time)
+            #expect(short.id == "SHORT" && short.day == nil && company.regularMove == nil)
+            #expect(group.day.covered == 1 && group.day.value == 10)
+            #expect(short.extendedChange == company.extendedContribution)
+            let mark = try #require(board.marks["SHORT"])
+            #expect(mark.missingPriorDay == "2026-10-22" && mark.timing.contains("Missing prior close 2026-10-22"))
+            #expect(mark.priorNotice == "No prior close" && board.marks["LONG"]?.priorNotice == nil)
+            #expect(mark.waitingLabel(.day) == (age == 1201 ? "No prior close" : nil))
+            if age == 1201 {
+                #expect(short.extendedChange == nil && short.net == -220 && short.gain == -40)
+                #expect(board.marks["SHORT"]?.percent(.day) == nil)
+            } else {
+                #expect(short.extendedChange == 50 && short.net == -170)
+            }
+        }
     }
 
     @Test func dailyMarkKeepsOpenBarButRejectsUnconfirmedAndStaleCloses() throws {

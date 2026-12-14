@@ -32,6 +32,7 @@ struct MarketBoardView: View {
     let list: Watchlist
     let active: String
     let previewTime: Date?
+    let company: CompanyContext
     @Binding var layout: MarketLayout
     @Binding var basis: MarketBasis
     @Binding var details: Bool
@@ -212,6 +213,7 @@ struct MarketBoardView: View {
                         Text(change).fontWeight(.semibold).foregroundStyle(color).monospacedDigit()
                     }
                     HStack {
+                        if let badge = company.badges[p.symbol] { Text(badge.stance.label(chinese: chinese)).foregroundStyle(badge.attention > 0 ? Color.orange : .secondary) }
                         Spacer(minLength: 0)
                         if let mark { detail(mark) }
                         if mark?.phase == nil || mark?.phase == .regular { Text(stamp).foregroundStyle(.secondary) }

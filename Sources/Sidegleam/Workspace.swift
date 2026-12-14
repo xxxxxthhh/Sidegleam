@@ -5,10 +5,13 @@ import SwiftUI
 /// reactivation re-read the local day for Tasks (`today`) and the reminder progress (no EventKit call), then ask for one
 /// coalesced reminder refresh. Refreshes run only while visible, connected and not connecting, so a hidden window waits
 /// until it is shown again. Signals missed during sleep are not replayed: wake counts once, like any other signal.
+/// Wake alone also calls `wake`, which runs `EarningsWakeCheck`, lets automatic Markets refresh run its next due
+/// check early and checks the automatic briefing after it (see `RefreshWake`), then runs one News scheduled tick.
 private struct ClockUpdates: ViewModifier {
     let model: RemindersModel
     let visible: Bool
     @Binding var today: String
+    let wake: () -> Void
     @State private var revision = 0
 
     private func schedule() {
@@ -28,6 +31,7 @@ private struct ClockUpdates: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: EventKitRemindersProvider.changeNotification)) { _ in schedule() }
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                 clockChanged()
+                wake()
             }
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in clockChanged() }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in clockChanged() }
@@ -78,6 +82,8 @@ struct WorkspaceSettingsControl {
 /// closures, so previews pass fixed bindings and fictional display names and never move a window.
 struct WorkspaceSettingsPanel: View {
     let chinese: Bool
+    @Binding var marketLook: MarketLook
+    @Binding var marketColors: MarketColors
     @Binding var scheme: ColorScheme?
     @Binding var accent: Int
     @Binding var compact: Bool
@@ -131,6 +137,23 @@ struct WorkspaceSettingsPanel: View {
             GroupBox {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                     GridRow {
+                        name(tr("Market style", "行情样式"))
+                        Picker(tr("Market style", "行情样式"), selection: $marketLook) {
+                            ForEach(MarketLook.allCases) { look in Text(look.label(chinese)).tag(look) }
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    GridRow(alignment: .firstTextBaseline) {
+                        name(tr("Market colors", "涨跌配色"))
+                        // Radio buttons keep every long English option fully readable.
+                        Picker(tr("Market colors", "涨跌配色"), selection: $marketColors) {
+                            ForEach(MarketColors.allCases) { colors in Text(colors.label(chinese)).tag(colors) }
+                        }.pickerStyle(.radioGroup).labelsHidden().fixedSize()
+                    }
+                }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
+            } label: { Text(tr("Markets", "行情")).font(.subheadline.weight(.semibold)) }
+            GroupBox {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
                         name(tr("Full screen", "全屏"))
                         Button(fullScreen ? tr("Exit full screen", "退出全屏") : tr("Enter full screen", "进入全屏"), action: toggleFullScreen)
                     }
@@ -173,7 +196,6 @@ struct WorkspaceSettingsPanel: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
-
 
 /// ⌘T follows DeskBoard's fixed order: System → Light → Dark → System.
 enum AppearanceCycle {
@@ -318,26 +340,115 @@ struct PersonalWorkspace: View {
     @Binding var scheme: ColorScheme?
     let exit: () -> Void
     let isPreview: Bool
+    let previewLayout: MarketLayout?
     @State private var list: Watchlist
 
     init(chinese: Binding<Bool>, scheme: Binding<ColorScheme?>, preview: Watchlist? = nil,
-         section: SectionID = .overview, exit: @escaping () -> Void) {
+         section: SectionID = .overview, previewGroup: MarketSelection.Group = .all, previewLayout: MarketLayout = .list, exit: @escaping () -> Void) {
         _chinese = chinese
         _scheme = scheme
         self.exit = exit
         self.isPreview = preview != nil
-        _list = State(initialValue: preview ?? Watchlist())
+        self.previewLayout = preview != nil ? previewLayout : nil
+        let watchlist = preview ?? Watchlist()
+        _list = State(initialValue: watchlist)
+        _closeRefresh = State(initialValue: EarningsCloseRefresh(allowed: { symbol in
+            preview == nil && WorkspaceAccess.shared.enabled && watchlist.positions.contains { $0.symbol == symbol }
+        }, history: { watchlist.quotes[$0] }, refresh: { symbol in
+            await watchlist.refreshDaily(symbol, authorized: preview == nil && WorkspaceAccess.shared.enabled)
+        }))
+        _historyDaily = State(initialValue: EarningsHistoryDaily(quotes: { watchlist.quotes }, allowed: { preview == nil && WorkspaceAccess.shared.enabled }))
+        _historyRetry = State(initialValue: EarningsHistoryRetry(current: { watchlist.quotes[$0] }, allowed: { preview == nil && WorkspaceAccess.shared.enabled }))
+        _earningsPolling = State(initialValue: EarningsPolling(watched: { watchlist.positions.map(\.symbol) },
+                                                              authorized: { preview == nil && WorkspaceAccess.shared.enabled }))
+        if preview != nil {
+            var selectedMarket = MarketSelection()
+            selectedMarket.show(previewGroup)
+            if previewLayout == .focus { selectedMarket.focus("AAPL") }
+            if preview?.indicators.contains("^SAMPLE") == true { selectedMarket.inspect("^SAMPLE") }
+            _market = State(initialValue: selectedMarket)
+            _alerts = State(initialValue: PriceAlertStore(persistence: .memory, notifier: .none, calendar: .current))
+        }
         _page = State(initialValue: section)
     }
     @State private var alerts = PriceAlertStore()
-    @State private var automatic = false
-    @State private var refreshID = UUID()
-    @State private var manual = false
-    @State private var page = SectionID.overview
+    @State private var briefing = BriefingStore()
+    @State private var news = NewsStore.live()
+    @State private var tool: WorkspaceTool?
+    @State private var market = MarketSelection()
+    @State private var researchSymbol: String?
+    @State private var researchID: String?
+    @State private var researchMonitor: String?
+    @State private var stanceAlert: StanceChange?
+    @State private var earningsTarget: EarningsTarget?
+    @State private var earningsPolling: EarningsPolling
+    @State private var historyRetry: EarningsHistoryRetry
+    @State private var closeRefresh: EarningsCloseRefresh
+    @State private var historyDaily: EarningsHistoryDaily
+    @State private var researchPolling = ResearchPolling()
+    @State private var company = CompanyContext()
+    private func loadEarningsSchedule() {
+        guard !isPreview, WorkspaceAccess.shared.enabled, alerts.state.earnings.enabled else { return }
+        alerts.loadEarningsSchedule(file: EarningsStore.defaultFileURL())
+        alerts.checkEarnings(positions: list.positions, quotes: list.quotes, now: .now)
+    }
+
+    private func checkNews() {
+        guard !isPreview, WorkspaceAccess.shared.enabled, alerts.state.headlines.enabled else { return }
+        news.loadIfNeeded()
+        alerts.checkNews(news.state.ranking.events, positions: list.positions, now: .now)
+    }
+
+    private func checkFeeds() {
+        guard !isPreview, WorkspaceAccess.shared.enabled, alerts.state.feeds.enabled else { return }
+        news.loadIfNeeded()
+        alerts.checkFeeds(news.state, now: .now)
+    }
+
+    private func checkResearch() {
+        guard !isPreview, WorkspaceAccess.shared.enabled, alerts.state.research.enabled else { return }
+        alerts.checkResearch(positions: list.positions, now: .now, file: ResearchStore.defaultFileURL())
+    }
+
+    /// The one Research sheet entry from Markets, News and Earnings: `id` names a verdict (nil resolves the latest), and a
+    /// tracking-item Edit also names `monitor`, which Research looks up again only inside that verdict. Cleared on dismiss.
+    private func openResearch(_ symbol: String?, _ id: String?, monitor: String? = nil) {
+        researchSymbol = symbol
+        researchID = id
+        researchMonitor = monitor
+        tool = .research
+    }
+
+    /// An explicit report or symbol replaces the previous calendar target. Returning to a mounted calendar keeps it.
+    private func openEarnings(_ symbol: String, _ report: String?) {
+        tool = nil
+        earningsTarget = EarningsTarget(symbol: symbol, report: report)
+        page = .earnings
+    }
+
+    private func refreshCompany() {
+        guard !isPreview, WorkspaceAccess.shared.enabled, page == .markets || page == .earnings else { return }
+        company = CompanyContext.read(research: ResearchStore.defaultFileURL(), earnings: nil, today: ResearchDay.string(.now))
+    }
     @State private var windowVisible = true
     @State private var reminders = RemindersModel(provider: EventKitRemindersProvider())
     /// Local day for Tasks grouping and overdue counts, re-read by `ClockUpdates` on clock signals.
     @State private var today = DayStamp.string(from: .now)
+    private var visibleSymbols: Set<String> {
+        guard windowVisible else { return [] }
+        switch page {
+        case .markets: return Set(market.members(list.positions, quotes: list.quotes).map(\.symbol)).union(list.indicators)
+        case .portfolio: return Set(list.positions.filter { $0.shares != 0 }.map(\.symbol))
+        case .overview: return Set(list.positions.map(\.symbol))
+        default: return []
+        }
+    }
+    @State private var automatic = false
+    @State private var refreshID = UUID()
+    /// Shortens the automatic loop's wait on system wake; see `RefreshWake`.
+    @State private var refreshWake = RefreshWake()
+    @State private var manual = false
+    @State private var page = SectionID.overview
     @State private var screens = NSScreen.screens
     /// Session-only return display and the window it applies to; never stored.
     @State private var displayReturn = DisplayReturn()
@@ -346,10 +457,32 @@ struct PersonalWorkspace: View {
     @AppStorage("sidegleam.accent") private var accent = 0
     @AppStorage("sidegleam.compact") private var compact = false
     @Environment(\.colorScheme) private var effective
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @AppStorage("sidegleam.marketLook") private var marketLook = MarketLook.standard
+    @AppStorage("sidegleam.marketColors") private var marketColors = MarketColors.greenUp
+    private var marketAppearance: MarketAppearance {
+        let look = isPreview ? (previewLayout == .focus ? MarketLook.minimal : (previewLayout == .compact ? .terminal : .standard)) : marketLook
+        let colors = isPreview ? (previewLayout == .compact ? MarketColors.redUp : (previewLayout == .focus ? .blueUp : .greenUp)) : marketColors
+        return MarketAppearance(look: look, colors: colors, dark: effective == .dark, differentiate: differentiate)
+    }
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var tint: Color { accent == 1 ? .indigo : (accent == 2 ? .orange : .teal) }
 
-    var body: some View {
+    /// Markets > Refresh all and the Overview / Portfolio / Alerts button: one manual request through the single refresh loop
+    /// below. Never from a preview or without workspace access.
+    private func refreshWatchlist() {
+        guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+        manual = true
+        refreshID = UUID()
+    }
+
+    private var watchlistRefresh: WatchlistRefresh? {
+        guard page.showsWatchlistRefresh else { return nil }
+        return WatchlistRefresh(list: list, chinese: chinese, preview: isPreview, authorized: WorkspaceAccess.shared.enabled,
+                                modal: tool != nil || showSettings, action: refreshWatchlist)
+    }
+
+    private var workspaceShell: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "rays").font(.title2).foregroundStyle(tint)
@@ -361,6 +494,12 @@ struct PersonalWorkspace: View {
                             .font(.system(size: 13, weight: .medium))
                             .padding(.horizontal, 6).padding(.vertical, 7)
                             .background(tab == page ? tint.opacity(0.17) : Color.clear, in: .rect(cornerRadius: 8))
+                            .overlay(alignment: .topTrailing) {
+                                if tab == .alerts, alerts.hasUnread {
+                                    Circle().fill(.orange).frame(width: 7, height: 7)
+                                        .accessibilityLabel(tr("Unread alerts", "未读预警"))
+                                }
+                            }
                     }.buttonStyle(.plain)
                         .keyboardShortcut(KeyEquivalent(Character(String(tab.id + 1))), modifiers: .command)
                         .accessibilityAddTraits(tab == page ? .isSelected : [])
@@ -368,6 +507,34 @@ struct PersonalWorkspace: View {
                 Spacer()
                 if list.isRefreshing { ProgressView().controlSize(.small) }
                 Button(chinese ? "EN" : "中文") { chinese.toggle() }.buttonStyle(.plain)
+                // Own 15-second timeline so an intraday failure from an earlier session stops counting without a page change.
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    let issues = WorkspaceHealthIssues(list: list, news: news, alerts: alerts, briefing: briefing,
+                                                       research: researchPolling, earnings: earningsPolling, historyRetry: historyRetry,
+                                                       historyDaily: historyDaily, closeRefresh: closeRefresh, at: context.date)
+                    let summary = issues.summary(chinese)
+                    // The menu item carries only the total; the categories stay in the help, accessibility label and page.
+                    let headline = issues.headline(chinese)
+                    Menu {
+                        ForEach(WorkspaceTool.allCases) { item in
+                            Button { tool = item } label: {
+                                Label(item == .health ? [item.name(chinese), headline].compactMap { $0 }.joined(separator: " · ") : item.name(chinese),
+                                      systemImage: item == .health && summary != nil ? "exclamationmark.triangle" : item.icon)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                            .overlay(alignment: .topTrailing) {
+                                if summary != nil {
+                                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(.orange).offset(x: 6, y: -5).accessibilityHidden(true)
+                                }
+                            }
+                    }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .help(tr("Briefings, research and data health", "交易简报、研究与数据健康") + (summary.map { tr(" · Data health: ", " · 数据健康：") + $0 } ?? ""))
+                        .accessibilityLabel(tr("Tools", "工具") + (summary.map { tr(", data health: ", "，数据健康：") + $0 } ?? ""))
+                }
                 options
                 Button(tr("Demo", "演示")) { stop(); exit() }.help(tr("Exit personal workspace", "退出个人空间"))
             }.padding(.horizontal, 18).frame(height: compact ? 43 : 56)
@@ -387,52 +554,347 @@ struct PersonalWorkspace: View {
             guard let window = note.object as? NSWindow, window.windowNumber == returnWindow else { return }
             displayReturn.forget()
         }
-        .focusedSceneValue(\.workspaceSettings, WorkspaceSettingsControl(presented: $showSettings, chinese: chinese,
-                                                                         available: !isPreview))
         .onChange(of: chinese, initial: true) { _, new in alerts.chinese = new }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            if let window = note.object as? NSWindow, window == NSApp.mainWindow {
+                windowVisible = window.occlusionState.contains(.visible)
+            }
+        }
+        .onChange(of: page, initial: true) { _, next in
+            if next != .earnings { earningsTarget = nil }
+            refreshCompany()
+        }
+    }
+
+    private func recheckCachedAlerts(previousPositions: [Position]? = nil) {
+        guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+        let now = Date()
+        alerts.recheckCachedAlerts(positions: list.positions, quotes: list.quotes, now: now,
+                                   previousPositions: previousPositions) {
+            list.checkIntradayAlerts(alerts, at: now)
+        }
+    }
+
+    private var workspaceWithAlerts: some View {
+        workspaceShell
+        .onChange(of: alerts.state.research.enabled) { checkResearch() }
+        .onChange(of: alerts.state.feeds.enabled) { checkFeeds() }
+        .onChange(of: news.state.failures) { checkFeeds() }
+        .onChange(of: alerts.state.earnings.enabled) { loadEarningsSchedule() }
+        .onChange(of: alerts.state.headlines.enabled) { checkNews() }
+        .onChange(of: news.state.ranking.events) { checkNews() }
+        .onChange(of: alerts.state.paused) { checkResearch(); checkFeeds(); checkNews() }
+        .onChange(of: list.positions) { previous, _ in
+            earningsPolling.validate()
+            recheckCachedAlerts(previousPositions: previous)
+            checkResearch()
+            checkNews()
+        }
+        .onChange(of: alerts.state.includeWatchOnly) { checkResearch(); checkNews() }
+    }
+
+    var body: some View {
+        workspaceWithAlerts
+        .modifier(ClockUpdates(model: reminders, visible: windowVisible && !isPreview, today: $today) {
+            let authorized = !isPreview && WorkspaceAccess.shared.enabled
+            EarningsWakeCheck.run(retry: historyRetry, daily: historyDaily, authorized: authorized, now: Date())
+            guard authorized else { return }
+            briefing.loadIfNeeded()
+            if refreshWake.wake(refreshing: automatic, briefing: briefing.isAutomatic) { tickBriefing(at: Date()) }
+            news.scheduledTick()
+        })
+        .environment(\.marketAppearance, marketAppearance)
+        .focusedSceneValue(\.workspaceSettings, WorkspaceSettingsControl(presented: $showSettings, chinese: chinese,
+                                                                         available: !isPreview && tool == nil))
+        .sheet(item: $tool, onDismiss: { researchSymbol = nil; researchID = nil; researchMonitor = nil; stanceAlert = nil; researchDetail = nil; refreshCompany(); checkResearch() }) { item in
+            VStack(spacing: 0) {
+                if item != .briefing {
+                    HStack {
+                        Label(item.name(chinese), systemImage: item.icon).font(.headline)
+                        Spacer()
+                        Button(tr("Done", "完成")) { tool = nil }.keyboardShortcut(.cancelAction)
+                    }.padding(12)
+                    Divider()
+                }
+                switch item {
+                case .health:
+                    WorkspaceHealth(chinese: chinese, list: list, news: news, alerts: alerts, briefing: briefing,
+                                    automatic: automatic, visible: visibleSymbols, research: researchPolling, earnings: earningsPolling,
+                                    historyRetry: historyRetry, historyDaily: historyDaily, closeRefresh: closeRefresh,
+                                    retry: isPreview ? nil : { kind, symbol in
+                                        switch kind {
+                                        case .daily: await retryDaily(symbol)
+                                        case .intraday: await list.retryFailedTick(symbol, authorized: WorkspaceAccess.shared.enabled)
+                                        }
+                                    }, openResearch: {
+                                        // Fresh Research & macro: nothing from an earlier visit (symbol, verdict, tracking
+                                        // item, stance alert, company card). Navigation only; the pause stays as it is.
+                                        stanceAlert = nil
+                                        researchDetail = nil
+                                        openResearch(nil, nil)
+                                    }, openEarnings: {
+                                        // The task area sits at the top of Earnings. Already there: keep the view and its
+                                        // browsing position. Otherwise open without a target, so no earlier report reopens.
+                                        tool = nil
+                                        if page != .earnings { earningsTarget = nil; page = .earnings }
+                                    })
+                case .briefing:
+                    TimelineView(.periodic(from: .now, by: 30)) { time in
+                        BriefingView(chinese: chinese, positions: list.positions, quotes: list.quotes, store: briefing,
+                                     intraday: list.activeTicks(at: time.date))
+                    }
+                case .research:
+                    ResearchView(chinese: chinese, positions: list.positions, quotes: list.quotes,
+                                 staleChanged: { verdict in
+                                     if !isPreview && WorkspaceAccess.shared.enabled { alerts.forgetResearchBaseline(verdict) }
+                                 }, polling: researchPolling, focusSymbol: researchSymbol, focusID: researchID, focusMonitor: researchMonitor, stanceAlert: stanceAlert, openMarket: { verdict in
+                        guard !isPreview, WorkspaceAccess.shared.enabled,
+                              market.revealResearch(verdict, positions: list.positions) else { return false }
+                        tool = nil
+                        page = .markets
+                        return true
+                    }, openEarnings: openEarnings, calendarSymbol: ResearchView.calendarSource(page: page, symbol: researchSymbol),
+                       openCompany: isPreview ? nil : { researchDetail = companySnapshot($0) },
+                       returning: isPreview ? nil : researchReturn)
+                }
+            }.frame(width: 1050, height: 650)
+            // Inside the one Research sheet: closing (X, Esc, backdrop, Back to research) keeps the selection and filters.
+            .companyOverlay(chinese: chinese, list: list, detail: $researchDetail, origin: researchOrigin, news: isPreview ? nil : news,
+                            research: { _, _ in }, earnings: { symbol, report in
+                tool = nil
+                guard let target = researchOrigin.earningsTarget(symbol, report: report) else { return }
+                earningsTarget = target
+                page = .earnings
+            })
+        }
+        .task {
+            guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+            alerts.loadIfNeeded()
+            checkResearch()
+            checkFeeds()
+            checkNews()
+            loadEarningsSchedule()
+            while !Task.isCancelled && WorkspaceAccess.shared.enabled {
+                let now = Date()
+                news.expireDeferredRanking()
+                news.tickDailyOverview()
+                earningsPolling.tick(now)
+                historyRetry.tick(now)
+                historyDaily.tick(now)
+                closeRefresh.tick(now)
+                researchPolling.tick(now)
+                list.checkIntradayAlerts(alerts, at: now)
+                alerts.tickRanges(list, now: now) { WorkspaceAccess.shared.enabled }
+                alerts.checkEarnings(positions: list.positions, quotes: list.quotes, now: now)
+                market.update(MarketSelection.representatives(list.positions, list.quotes), now: now)
+                // Held while a wake's due Markets check is outstanding, so older quotes never pre-empt it.
+                if !refreshWake.briefingPending { tickBriefing(at: now) }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+        .onChange(of: list.options) { _, options in
+            if !options.regular { alerts.stopRanges() }
+            if automatic { refreshID = UUID() }
+        }
         .onChange(of: automatic) { _, enabled in
-            if !enabled { list.cancel() }
+            if !enabled {
+                list.cancel()
+                refreshWake.cancelBriefing()
+            }
             manual = false
             refreshID = UUID()
         }
         .task(id: refreshID) {
             guard automatic || manual else { return }
             manual = false
-            repeat {
-                await list.refresh(authorized: WorkspaceAccess.shared.enabled) {
+            // One loop: a wake shortens the 15 s wait or queues one follow-up due check, never a parallel request.
+            await refreshWake.repeatChecks(interval: .seconds(15)) { dueOnly in
+                if dueOnly, !automatic { return false }
+                var received = false
+                await list.refresh(authorized: WorkspaceAccess.shared.enabled, dueOnly: dueOnly, visible: visibleSymbols) {
+                    received = true
+                }
+                if received, !Task.isCancelled, WorkspaceAccess.shared.enabled {
                     alerts.evaluate(positions: list.positions, quotes: list.quotes, now: .now)
                 }
-                guard automatic, !Task.isCancelled else { return }
-                do { try await Task.sleep(for: .seconds(1800)) } catch { return }
-            } while automatic && !Task.isCancelled
-        }
-        .modifier(ClockUpdates(model: reminders, visible: windowVisible && !isPreview, today: $today))
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
-            if let window = note.object as? NSWindow, window == NSApp.mainWindow {
-                windowVisible = window.occlusionState.contains(.visible)
+                guard automatic, !Task.isCancelled else { return false }
+                if [.missingKey, .keyError, .denied, .diskError].contains(list.status) { automatic = false; return false }
+                return true
+            } answered: {
+                // The due check owed to a wake finished: brief with the quotes and minute ticks it left.
+                tickBriefing(at: Date())
             }
         }
         .onDisappear { stop() }
     }
 
+    private func tickBriefing(at now: Date) {
+        guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+        briefing.tick(now: now, positions: list.positions, quotes: list.quotes, chinese: chinese,
+                      intraday: list.activeTicks(at: now))
+    }
+
     private func stop() {
         automatic = false
-        list.cancel()
-        reminders.disconnect()
-        alerts.stopDelivery()
+        refreshWake.cancelBriefing()
         displayReturn.forget()
+        list.cancel()
+        earningsPolling.stop()
+        historyRetry.stop()
+        historyDaily.stop()
+        closeRefresh.stop()
+        researchPolling.stop()
+        reminders.disconnect()
+        alerts.stopRanges()
+        alerts.stopDelivery()
+        briefing.stopSession()
+        news.stopSession()
+        newsReturn.end()
+        earningsReturn.end()
+        researchReturn.end()
+    }
+
+    @State private var newsDetail: CompanySnapshot?
+    @State private var earningsDetail: CompanySnapshot?
+    @State private var researchDetail: CompanySnapshot?
+    private var researchOrigin: CompanyOrigin {
+        .research(calendarSymbol: ResearchView.calendarSource(page: page, symbol: researchSymbol))
+    }
+    @State private var newsTarget: NewsAlert.Target?
+    /// Session-only News return point (section, search, Holdings only, expanded days, selected row); never stored.
+    @State private var newsReturn = NewsReturnMemory()
+    /// Session-only Earnings return point (scope, filters, week page, grouping, cards, selected entry); never stored.
+    @State private var earningsReturn = EarningsReturnMemory()
+    /// Session-only Research return point (tab, filters, sort, selected verdict and indicator); never stored.
+    @State private var researchReturn = ResearchReturnMemory()
+
+    private func companySnapshot(_ symbol: String) -> CompanySnapshot? {
+        guard !isPreview, WorkspaceAccess.shared.enabled else { return nil }
+        let now = Date()
+        let context = CompanyContext.read(research: ResearchStore.defaultFileURL(), earnings: EarningsStore.defaultFileURL(), today: ResearchDay.string(now))
+        let cached = news.companyNews()
+        // Ranked rows offer event stars: read saved events alone, never `loadIfNeeded` (no session or journal recovery).
+        if cached?.events.isEmpty == false { news.prepareCompanyEvents() }
+        return CompanySnapshot(symbol: symbol, positions: list.positions, quotes: list.quotes,
+                               context: context, news: cached?.items, now: now, events: cached?.events ?? [],
+                               briefs: cached?.events.isEmpty == false ? news.briefArchive.companyBriefs() : [])
+    }
+
+    /// Single-symbol daily retry shared by Markets and Data health; a received series re-evaluates price alerts.
+    private func retryDaily(_ symbol: String) async {
+        guard await list.retryFailedDaily(symbol, authorized: WorkspaceAccess.shared.enabled),
+              !Task.isCancelled, WorkspaceAccess.shared.enabled else { return }
+        alerts.evaluate(positions: list.positions, quotes: list.quotes, now: .now)
     }
 
     @ViewBuilder private var content: some View {
         switch page {
         case .overview: Overview(chinese: chinese, positions: list.positions, quotes: list.quotes, page: $page)
         case .markets:
-            MarketPane(chinese: chinese, list: list, refresh: { manual = true; refreshID = UUID() }, automatic: $automatic)
-        case .portfolio: PortfolioView(chinese: chinese, positions: list.positions, quotes: list.quotes)
-        case .news: NewsView(chinese: chinese)
-        case .earnings: EarningsView(chinese: chinese, symbols: list.positions.map(\.symbol))
+            MarketPane(chinese: chinese, list: list, refresh: refreshWatchlist,
+                       retryDaily: { await retryDaily($0) }, automatic: $automatic, market: $market, windowVisible: windowVisible, previewLayout: previewLayout,
+                       company: company, research: { openResearch($0, $1) },
+                       snapshot: { symbol in
+                           guard list.positions.contains(where: { $0.symbol == symbol }) else { return nil }
+                           return companySnapshot(symbol)
+                       }, earnings: openEarnings,
+                       news: isPreview ? nil : news, monitor: isPreview ? nil : { openResearch($0, $1, monitor: $2) })
+        case .portfolio:
+            TimelineView(.periodic(from: .now, by: 30)) { time in
+                PortfolioView(chinese: chinese, positions: list.positions, quotes: list.quotes,
+                              intraday: list.activeTicks(at: time.date), now: time.date, refresh: watchlistRefresh)
+            }
+        case .news:
+            NewsView(chinese: chinese, store: news, positions: list.positions,
+                     localNames: Dictionary(uniqueKeysWithValues: list.positions.compactMap { position in
+                         list.localName(position.symbol).map { (position.symbol, $0) }
+                     }), market: { NewsMarket(quotes: list.quotes, ticks: list.ticks) },
+                     initialItem: newsTarget?.id, initialSection: newsTarget.map { $0 == .saved($0.id) ? .savedEvents : .ranked } ?? .all,
+                     returning: isPreview ? nil : newsReturn, target: newsTarget, openCompany: { symbol in
+                newsDetail = companySnapshot(symbol)
+            }, openMarket: isPreview ? nil : { symbol in
+                // Same jump as Earnings: the exact original-title code, rechecked against the latest watchlist at the click.
+                guard WorkspaceAccess.shared.enabled, market.revealNews(symbol, positions: list.positions) else { return false }
+                page = .markets
+                return true
+            })
+            .companyOverlay(chinese: chinese, list: list, detail: $newsDetail, news: isPreview ? nil : news,
+                            research: { openResearch($0, $1) },
+                            earnings: openEarnings,
+                            monitor: isPreview ? nil : { openResearch($0, $1, monitor: $2) })
+            .onDisappear { newsDetail = nil; newsTarget = nil }
+        case .earnings:
+            TimelineView(.periodic(from: .now, by: 30)) { time in
+                EarningsView(chinese: chinese, symbols: list.positions.map(\.symbol), localName: { list.localName($0) }, starPreferences: isPreview ? nil : .standard, now: time.date, quotes: list.quotes,
+                             intraday: list.afterHours, company: company, focusSymbol: earningsTarget?.symbol, reportAlert: earningsTarget?.alert, reportEntry: earningsTarget?.report,
+                             openCompany: isPreview ? nil : { earningsDetail = companySnapshot($0) },
+                             openResearch: { openResearch($0, $1) },
+                             editMonitor: { openResearch($0, $1, monitor: $2) },
+                             // Same path as Research and price alerts: rechecked against the latest watchlist at the click.
+                             openMarket: isPreview ? nil : { event in
+                                 guard WorkspaceAccess.shared.enabled,
+                                       market.revealEarnings(event, positions: list.positions) else { return false }
+                                 page = .markets
+                                 return true
+                             },
+                             workspaceModal: tool != nil || earningsDetail != nil, polling: earningsPolling, historyRetry: historyRetry, historyDaily: historyDaily, closeRefresh: closeRefresh,
+                             dailyRefresh: { [list, isPreview] symbol in
+                                 await list.refreshDaily(symbol, authorized: !isPreview && WorkspaceAccess.shared.enabled)
+                             },
+                             currentQuotes: { [list] in list.quotes },
+                             returning: isPreview ? nil : earningsReturn,
+                             onCommit: { [alerts, list, isPreview] events, received in
+                                 guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+                                 alerts.checkEarnings(saved: events, newlyReported: received, positions: list.positions,
+                                                      quotes: list.quotes, now: .now)
+                             })
+                    .id(earningsTarget?.id)
+            }
+            .companyOverlay(chinese: chinese, list: list, detail: $earningsDetail, origin: .calendar, news: isPreview ? nil : news,
+                            research: { openResearch($0, $1) },
+                            earnings: { _, _ in },
+                            monitor: isPreview ? nil : { openResearch($0, $1, monitor: $2) })
+            .onDisappear { earningsDetail = nil }
         case .tasks: TasksView(chinese: chinese, reminders: reminders, today: today)
-        case .alerts: AlertsView(chinese: chinese, positions: list.positions, quotes: list.quotes).environment(alerts)
+        case .alerts:
+            AlertsView(chinese: chinese, positions: list.positions, quotes: list.quotes, news: news, newsEvents: news.rankedEvents, recheckCachedAlerts: {
+                guard page == .alerts else { return }
+                recheckCachedAlerts()
+            }, recheckIntraday: {
+                guard !isPreview, WorkspaceAccess.shared.enabled, page == .alerts else { return }
+                list.checkIntradayAlerts(alerts, at: .now)
+            }, refreshRange: { symbol, issue in
+                await list.refreshAlertRange(symbol, issue: issue, alerts: alerts) {
+                    !isPreview && WorkspaceAccess.shared.enabled && page == .alerts
+                }
+            }, watchlistRefresh: watchlistRefresh, openPrice: { event in
+                guard !isPreview, WorkspaceAccess.shared.enabled,
+                      market.revealPrice(event, positions: list.positions, quotes: list.quotes) else { return }
+                page = .markets
+            }, openVerdict: { change in
+                guard !isPreview, WorkspaceAccess.shared.enabled else { return }
+                stanceAlert = change
+                tool = .research
+            }, openReport: { alert in
+                guard !isPreview, WorkspaceAccess.shared.enabled else { return false }
+                let events: [EarningsEvent]
+                if let calendar = closeRefresh.calendar ?? historyDaily.calendar ?? historyRetry.calendar ?? earningsPolling.calendar {
+                    guard calendar.loaded, !calendar.storageFailed else { return false }
+                    events = calendar.events
+                } else {
+                    guard let data = try? Data(contentsOf: EarningsStore.defaultFileURL()),
+                          let decoded = try? EarningsCodec.decode(data) else { return false }
+                    events = decoded.events
+                }
+                guard alert.calendarDestination(in: events, quote: list.quotes[alert.symbol]) != nil else { return false }
+                earningsTarget = EarningsTarget(symbol: alert.symbol, alert: alert)
+                page = .earnings
+                return true
+            }, openNews: { alert, reviewed in
+                guard news.alertTarget(alert, ranked: news.rankedEvents) == reviewed else { return }
+                newsTarget = reviewed
+                page = .news
+            }).environment(alerts)
         }
     }
 
@@ -446,7 +908,7 @@ struct PersonalWorkspace: View {
             .popover(isPresented: $showSettings, arrowEdge: .bottom) {
                 // One display list per render feeds the menu, the move and the live return label; previews read no screens.
                 let choices: [DisplayChoice] = isPreview ? [] : DisplayChoice.current(screens)
-                WorkspaceSettingsPanel(chinese: chinese, scheme: $scheme,
+                WorkspaceSettingsPanel(chinese: chinese, marketLook: $marketLook, marketColors: $marketColors, scheme: $scheme,
                                        accent: $accent, compact: $compact,
                                        displays: choices,
                                        fullScreen: NSApp.mainWindow?.styleMask.contains(.fullScreen) == true,
