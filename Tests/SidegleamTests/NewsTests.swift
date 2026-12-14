@@ -265,6 +265,43 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
 
+    func testEventBookmarkBusyWriterDoesNotLoseSavedEvent() throws {
+        let disk = tempPersistence()
+        let archive = NewsSavedEvents(newsURL: disk.fileURL)
+        archive.reload()
+        let item = NewsItem(id: "first", sourceID: "wire", sourceTitle: "Wire", title: "Update", link: nil, published: nil, snippet: "")
+        let event = NewsRankedEvent(id: "e", batchID: "batch", title: "Report", importance: .high,
+                                    members: [NewsRankedMember(item: item)], rankedAt: .now, model: "fixture")
+        XCTAssertTrue(archive.save(event, at: .now))
+        let original = try XCTUnwrap(archive.entry(event.id))
+        let path = disk.fileURL.deletingPathExtension().appendingPathExtension("events.json").path
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+        let writer = Process(), ready = Pipe(), release = Pipe()
+        writer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        writer.arguments = ["-I", "-S", "-c", #"""
+        import fcntl, select, sys
+        with open(sys.argv[1], 'r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print('1', end='', flush=True)
+            if not select.select([sys.stdin], [], [], 10)[0]:
+                sys.exit(2)
+            sys.stdin.read(1)
+        """#, path + ".lock"]
+        writer.standardOutput = ready
+        writer.standardInput = release
+        try writer.run()
+        XCTAssertEqual(ready.fileHandleForReading.readData(ofLength: 1), Data("1".utf8))
+        XCTAssertFalse(archive.remove(original))
+        XCTAssertEqual(archive.failure, .busy)
+        XCTAssertEqual(archive.entries, [original])
+        release.fileHandleForWriting.closeFile()
+        writer.waitUntilExit()
+        XCTAssertEqual(writer.terminationStatus, 0)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), before)
+        XCTAssertTrue(archive.remove(original))
+        XCTAssertNil(archive.failure)
+    }
+
     func testPersistenceRoundTripAndSavedItemsDoNotCopySnippets() async throws {
         let persistence = tempPersistence()
         let scripted = ScriptedClient([.success((Data(NewsFixtures.rss.utf8), 200))])
