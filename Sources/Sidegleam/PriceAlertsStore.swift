@@ -559,6 +559,35 @@ struct AlertNotifier: Sendable {
         persist()
     }
 
+    func setResearchAlerts(_ enabled: Bool) {
+        loadIfNeeded()
+        guard !archiveLocked, state.research.enabled != enabled else { return }
+        state.research.enabled = enabled
+        state.research.baseline = [:]
+        persist()
+    }
+
+    /// Clear only the affected baseline, even while delivery is paused.
+    func forgetResearchBaseline(_ verdict: ResearchVerdict) {
+        loadIfNeeded()
+        guard !archiveLocked, state.research.enabled else { return }
+        let key = ResearchAlerts.baselineKey(verdict)
+        guard state.research.baseline.removeValue(forKey: key) != nil else { return }
+        persist()
+    }
+
+    func checkResearch(positions: [Position], now: Date, file: URL) {
+        loadIfNeeded()
+        guard !archiveLocked, state.research.enabled, !state.paused,
+              let data = try? Data(contentsOf: file), let decoded = try? ResearchCodec.decode(data), decoded.skipped == 0 else { return }
+        let watched = AlertEvaluator.watchedSymbols(positions, includeWatchOnly: state.includeWatchOnly)
+        var next = state.research
+        next.evaluate(decoded.verdicts, watched: watched, now: now)
+        guard next != state.research else { return }
+        state.research = next
+        persist()
+    }
+
     /// Explicit user action only. `nil` marks every category and date read. Otherwise only entries whose
     /// `AlertsView.Entry.id` (category prefix included) is in `ids` change; an empty set changes nothing.
     func markRead(only ids: Set<String>? = nil) {

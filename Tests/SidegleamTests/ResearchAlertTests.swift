@@ -59,6 +59,60 @@ import Testing
         }
     }
 
+    @Test func baselineSurvivesRestartCorruptionAndPause() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "research.json")
+        let now = Date()
+        let today = ResearchDay.string(now)
+        var row = try #require(ResearchSample.verdicts(today: today).first)
+        row.sample = false
+        row.archived = false
+        row.stanceDay = today
+        row.stance = .constructive
+        let positions = [Position(symbol: row.symbol, shares: 1)]
+        func open() -> PriceAlertStore {
+            PriceAlertStore(persistence: .file(folder.appending(path: "alerts.json")), notifier: .none, calendar: .current)
+        }
+        var store = open()
+        func check() { store.checkResearch(positions: positions, now: now, file: file) }
+        func save() throws {
+            try ResearchCodec.encode(verdicts: [row], indicators: [], benchmark: "", now: now).write(to: file)
+        }
+        try save()
+        check()
+        #expect(store.state.research.baseline.isEmpty)
+        store.setResearchAlerts(true)
+        check()
+        #expect(!store.hasUnread)
+        #expect(store.state.research.baseline.count == 1)
+        store = open()
+        try Data("bad".utf8).write(to: file)
+        check()
+        #expect(try Data(contentsOf: file) == Data("bad".utf8))
+        row.stance = .cautious
+        try save()
+        store.setPaused(true)
+        check()
+        #expect(!store.hasUnread)
+        store.setPaused(false)
+        check()
+        check()
+        #expect(store.state.research.log.count == 1)
+        #expect(store.state.research.log.first?.previous == .constructive)
+        #expect(store.hasUnread)
+        #expect(store.delivery == nil)
+        store.markRead()
+        store = open()
+        check()
+        #expect(!store.hasUnread)
+        store.clearLog()
+        check()
+        #expect(store.state.research.log.isEmpty)
+        #expect(store.state.research.seen.count == 1)
+    }
+
     @Test func skipsSamplesArchivedFutureAndOtherListings() throws {
         let now = Date()
         var row = try #require(ResearchSample.verdicts(today: ResearchDay.string(now)).first)

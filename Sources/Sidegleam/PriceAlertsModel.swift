@@ -539,8 +539,6 @@ enum AlertEvaluator {
     }
 }
 
-/// Persisted alert state. Version 2 added breakout kinds, the pause-all switch, the
-/// watch-only toggle and the notification-details toggle. Version 1 archives are migrated on read.
 struct FeedWarning: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let host: String
@@ -555,6 +553,8 @@ struct FeedWarnings: Codable, Hashable, Sendable {
     var log: [FeedWarning] = []
 }
 
+/// Persisted alert state. Version 2 added breakout kinds, the pause-all switch, the
+/// watch-only toggle and the notification-details toggle. Version 1 archives are migrated on read.
 struct AlertState: Codable, Hashable, Sendable {
     var version = AlertState.currentVersion
     var trackExtremes = false

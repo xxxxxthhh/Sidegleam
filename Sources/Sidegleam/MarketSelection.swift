@@ -59,6 +59,11 @@ struct MarketSelection: Equatable {
         return jump(to: verdict.symbol)
     }
 
+    mutating func revealPrice(_ alert: AlertEvent, positions: [Position], quotes: [String: QuoteHistory]) -> Bool {
+        guard alert.target(positions: positions, quotes: quotes) == .available else { return false }
+        return jump(to: alert.symbol)
+    }
+
     /// An earnings entry (report or standalone call) can open its chart only through `EarningsEvent.companyTarget`
     /// (non-sample, canonical code) when that exact code is in the watchlist, zero shares included. `DEMO.A` and
     /// `DEMO.A:TSX` never stand in for each other.
