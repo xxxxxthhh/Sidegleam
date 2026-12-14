@@ -6,6 +6,7 @@ struct NewsSource: Codable, Identifiable, Hashable, Sendable {
     var url: String
     var title: String?
     var addedAt: Date
+    var trackUpdates: Bool? = nil
 
     /// Validates a user-entered feed address. Only HTTPS without embedded credentials is accepted.
     static func validatedURL(_ raw: String) throws -> URL {
@@ -31,6 +32,9 @@ struct NewsItem: Codable, Identifiable, Hashable, Sendable {
     let link: String?
     let published: Date?
     let snippet: String
+    var discoveredAt: Date? = nil
+    var discoveryCutoff: Date? = nil
+    var revisionBaseID: String? = nil
 
     /// Only web links are opened.
     var openableURL: URL? {
@@ -50,6 +54,33 @@ struct SavedNewsItem: Codable, Identifiable, Hashable, Sendable {
     let published: Date?
     let savedAt: Date
 
+    // Older bookmarks use the feed identifier directly. A collision gets a separate row ID.
+    private var originalID: String? = nil
+    var storyID: String { originalID ?? id }
+
+    func matches(_ member: NewsRankedMember) -> Bool {
+        storyID == member.itemID && sourceTitle == member.sourceTitle && title == member.title &&
+            link == member.link && published == member.published
+    }
+
+    // Only the main archive can have lost fractional seconds on disk.
+    func matchesArchived(_ member: NewsRankedMember) -> Bool {
+        if matches(member) { return true }
+        guard let date = member.published, let published,
+              published.timeIntervalSince1970 == floor(date.timeIntervalSince1970) else { return false }
+        return storyID == member.itemID && sourceTitle == member.sourceTitle && title == member.title && link == member.link
+    }
+
+    init(member: NewsRankedMember, savedAt: Date, rowID: String? = nil) {
+        id = rowID ?? member.itemID
+        if rowID != nil { originalID = member.itemID }
+        sourceTitle = member.sourceTitle
+        title = member.title
+        link = member.link
+        published = member.published
+        self.savedAt = savedAt
+    }
+
     init(item: NewsItem, savedAt: Date) {
         id = item.id
         sourceTitle = item.sourceTitle
@@ -65,6 +96,7 @@ struct NewsFeedSnapshot: Codable, Hashable, Sendable {
     var title: String?
     var items: [NewsItem]
     var fetchedAt: Date
+    var truncatedSince: Date? = nil
 }
 
 /// Optional AI summary settings. The API key is never stored here; it lives in the Vault.
@@ -84,11 +116,56 @@ struct NewsAISettings: Codable, Hashable, Sendable {
     }
 }
 
+struct FeedFailureRun: Codable, Equatable, Sendable {
+    let count: Int
+    let lastFailure: Date
+    var initialCutoff: Date? = nil
+}
+
+extension FeedFailureRun {
+    /// Lower bound to backfill from when the source first succeeds. Runs saved without one only know their latest failure:
+    /// a single failure started the run then; an older streak falls back to the 24-hour cap instead of the first lookback.
+    var recoveryCutoff: Date {
+        initialCutoff ?? lastFailure - (count <= 1 ? NewsRankPlanner.Window.firstLookback : NewsRankPlanner.Window.maxLookback)
+    }
+}
+
 struct NewsState: Codable, Sendable, Equatable {
     var sources: [NewsSource] = []
     var saved: [SavedNewsItem] = []
     var cache: [String: NewsFeedSnapshot] = [:]
     var ai = NewsAISettings()
+    var pending: [NewsItem] = []
+    var ranking = NewsRankingState()
+    var schedule = NewsScheduleSettings()
+    var failures: [String: FeedFailureRun] = [:]
+    var capacityDrops: [String: Int] = [:]
+    /// Start of the latest full refresh that ran to completion (manual or scheduled), whatever each feed returned.
+    /// Single-source retries, cancelled or refused runs never set it; archives saved before it existed load as nil.
+    var lastFullAttempt: Date? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case sources, saved, cache, ai, pending, ranking, schedule, failures, capacityDrops, lastFullAttempt
+    }
+}
+
+extension NewsState {
+    /// Tolerant decoding: files written before ranking and scheduling existed still load.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            sources: try container.decodeIfPresent([NewsSource].self, forKey: .sources) ?? [],
+            saved: try container.decodeIfPresent([SavedNewsItem].self, forKey: .saved) ?? [],
+            cache: try container.decodeIfPresent([String: NewsFeedSnapshot].self, forKey: .cache) ?? [:],
+            ai: try container.decodeIfPresent(NewsAISettings.self, forKey: .ai) ?? NewsAISettings(),
+            pending: try container.decodeIfPresent([NewsItem].self, forKey: .pending) ?? [],
+            ranking: try container.decodeIfPresent(NewsRankingState.self, forKey: .ranking) ?? NewsRankingState(),
+            schedule: try container.decodeIfPresent(NewsScheduleSettings.self, forKey: .schedule) ?? NewsScheduleSettings(),
+            failures: try container.decodeIfPresent([String: FeedFailureRun].self, forKey: .failures) ?? [:],
+            capacityDrops: try container.decodeIfPresent([String: Int].self, forKey: .capacityDrops) ?? [:],
+            lastFullAttempt: try container.decodeIfPresent(Date.self, forKey: .lastFullAttempt)
+        )
+    }
 }
 
 enum NewsFeedError: Error, Equatable, Sendable {
