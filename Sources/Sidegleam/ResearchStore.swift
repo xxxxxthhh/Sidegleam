@@ -522,6 +522,46 @@ final class ResearchStore {
         return s
     }
 
+    func apply(_ snapshot: ResearchSnapshot, reviewed: ResearchSnapshot.Plan, selectedStatuses: Set<String> = [],
+               selectedMonitors: Set<ResearchSnapshot.MonitorKey> = []) throws {
+        guard loaded, !writeBlocked, !storageFailed else { throw ResearchSnapshot.Failure.storage }
+        guard reviewed.hasChanges || !selectedStatuses.isEmpty || !selectedMonitors.isEmpty,
+              selectedStatuses.isSubset(of: Set(reviewed.statusChanges.map(\.id))),
+              snapshot.plan(for: self) == reviewed else { throw ResearchSnapshot.Failure.changed }
+        let before = (verdicts, indicators)
+        var accepted = reviewed.additions
+        var updates: [String: ResearchVerdict] = [:]
+        for change in reviewed.statusChanges where selectedStatuses.contains(change.id) {
+            var row = change.local
+            row.stale = change.stale
+            updates[row.id] = row
+        }
+        var pending = selectedMonitors
+        for group in reviewed.monitorGroups {
+            var row = updates[group.id] ?? group.local
+            for var item in group.missing where pending.remove(group.key(item)) != nil {
+                guard row.monitoring.count < ResearchCodec.maxMonitoring else { throw ResearchSnapshot.Failure.changed }
+                // Source assessments are preview-only. Personal readings must be entered locally.
+                item.reading = nil
+                item.readingAsOf = nil
+                item.sourceReading = nil
+                row.monitoring.append(item)
+            }
+            for update in group.revisions where pending.remove(group.key(update.local)) != nil {
+                guard let index = row.monitoring.firstIndex(of: update.local) else { throw ResearchSnapshot.Failure.changed }
+                row.monitoring[index].sourceReading = update.source
+            }
+            if row != group.local { updates[group.id] = row }
+        }
+        guard pending.isEmpty else { throw ResearchSnapshot.Failure.changed }
+        accepted.verdicts.append(contentsOf: updates.values)
+        _ = merge(accepted)
+        if storageFailed || capacityExceeded {
+            (verdicts, indicators) = before
+            throw ResearchSnapshot.Failure.storage
+        }
+    }
+
     func removeSamples() {
         verdicts.removeAll { $0.sample }
         indicators.removeAll { $0.sample }
