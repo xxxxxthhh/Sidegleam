@@ -326,6 +326,71 @@ final class EarningsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testManualBatchSkipsEmptyCalendarCommit() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var commits = 0
+        let store = EarningsStore(fileURL: file) { _, _ in commits += 1 }
+        store.load()
+        store.merge([event("EMPTY", est: 2, source: .twelveData)], now: stamp)
+        let before = store.events
+        commits = 0
+        let bytes = try Data(contentsOf: file)
+        let provider = TwelveDataEarnings(client: WebClient { request in
+            let url = try XCTUnwrap(request.url)
+            let symbol = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+            let status: Int
+            switch symbol {
+            case "EMPTY": status = 200
+            case "ABSENT": status = 404
+            case "LIMIT": status = 429
+            default: XCTFail("Unexpected request"); status = 500
+            }
+            let body = status == 200 ? #"{"earnings":[]}"# : "{}"
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        })
+        let report = await EarningsFetchBatch.run(["EMPTY", "ABSENT", "LIMIT", "LATER"], store: store,
+                                                  today: today, now: stamp, allowed: { true }) { symbol in
+            try await provider.fetch(symbol: symbol, key: "fixture")
+        }
+        XCTAssertEqual(report.items.map { $0.result }, [.empty, .failed(.notFound), .failed(.rateLimited)])
+        XCTAssertEqual(report.unrequested, ["LATER"])
+        XCTAssertTrue(report.saved.isEmpty)
+        XCTAssertEqual(commits, 0)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(store.events, before)
+
+        let watch = ["NEW", "LATER", "LIMIT", "EMPTY"]
+        let candidates = report.retryTargets(watch: watch)
+        XCTAssertEqual(candidates, ["LIMIT", "LATER"])
+        let choice = EarningsFetchSelection(watch: watch, retry: candidates)
+        XCTAssertNil(choice.confirmed(watch: ["NEW", "LATER"], authorized: true))
+        let targets = try XCTUnwrap(choice.confirmed(watch: watch, authorized: true))
+        let fixture = providerFixture
+        let recovered = TwelveDataEarnings(client: WebClient { request in
+            let url = try XCTUnwrap(request.url)
+            let code = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value)
+            let body = fixture.replacingOccurrences(of: "SMPL.A", with: code)
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        var sent: [String] = []
+        let retry = await EarningsFetchBatch.run(targets, store: store, today: today, now: stamp, allowed: { true }) { code in
+            sent.append(code)
+            return try await recovered.fetch(symbol: code, key: "fixture", now: self.stamp)
+        }
+        XCTAssertEqual(sent, ["LIMIT", "LATER"])
+        XCTAssertEqual(retry.saved, sent)
+        XCTAssertEqual(commits, 2)
+        XCTAssertTrue(retry.retryTargets(watch: watch).isEmpty)
+        var finished = EarningsFetchSelection(watch: watch, retry: retry.retryTargets(watch: watch))
+        finished.update(watch: watch + ["EXTRA"])
+        finished.restoreDefault()
+        XCTAssertTrue(finished.options.isEmpty)
+        XCTAssertNil(finished.confirmed(watch: watch + ["EXTRA"], authorized: true))
+        XCTAssertTrue(store.events.contains { $0.symbol == "EMPTY" && $0.epsEstimate == 2 })
+    }
+
     func testFetchUsesInjectedClientOnly() async throws {
         let body = Data(providerFixture.utf8)
         let ok = TwelveDataEarnings(client: WebClient { request in
