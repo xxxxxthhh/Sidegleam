@@ -2,6 +2,10 @@
 
 ## Unreleased · DeskBoard comparison
 
+- News accepts short public feed queries. Supply a publisher’s RSS or Atom template, preview the recipient and subscribe to one symbol at a time.
+- Apple Reminders can remember a list selection on this Mac. Reconnect and confirm before reading. Write consent remains separate.
+- Market import shows the expected code format in empty review fields for stocks, indices and pairs.
+
 - Company details in Markets and News link to local research and earnings saved under the other Alphabet share class. Prices and holdings stay on the selected listing.
 - Markets and company details flag partial regular-session replays with the scheduled exchange close alongside the last recorded minute.
 

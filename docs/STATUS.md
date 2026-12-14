@@ -1,5 +1,13 @@
 # Engineering log
 
+## 2026-12-15 · Everyday dashboard workflows
+
+Public symbol subscriptions use a user-supplied template and the existing feed reader. No publisher is bundled. Market import shows code formats without inferring a venue. Reminders can preselect a saved scope after Connect. Reading still requires confirmation and writes require separate consent.
+
+Local `./scripts/check.sh` passed on arm64 with Swift 6.4. The run covered 512 XCTest cases and 776 Swift Testing cases, the release build, the capability audit and 408 English and Simplified Chinese renders. Verified the ad hoc signature with `codesign --verify --deep --strict` and checked PNG dimensions (372 at 2200 × 1400 and 36 at 3840 × 2160).
+
+Additional offline AppKit checks at 1100 × 700 and 1920 × 1080 points in both languages covered import placeholders, the subscription preview and both remembered scopes with isolated preferences. The Subscribe button returned the expected synthetic address in each language. Scripted requests verified that saving made no request and refresh fetched the chosen address. No live provider, account, system permission or EventKit write was tested.
+
 ## 2026-12-15 · Phase two local acceptance
 
 [Phase two acceptance](CLOSEOUT.md) records the final workflow decisions and residual risks. The application, tests and scripts match the isolated `ea15116` build. The two readmes distinguish the published tag from the development checkout. Local documentation links and section anchors were checked against the working tree. The original phase one verification counts remain in [the historical comparison](PARITY.md). The separate DeskBoard candidate inventory was checked for consecutive identifiers and priority totals. No native permissions, live accounts or remote publication were involved.
