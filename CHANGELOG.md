@@ -2,7 +2,8 @@
 
 ## Unreleased · DeskBoard comparison
 
-- News accepts short public feed queries. Supply a publisher’s RSS or Atom template, preview the recipient and subscribe to one symbol at a time.
+- News accepts short public feed queries. Use one publisher template to subscribe to multiple watchlist symbols, review addresses and skip duplicates. Refresh runs up to six feed requests at a time.
+- Markets remembers the Rotate switch locally. Returning starts the usual ten-second interval. Opening a symbol from News, Earnings, a price alert or Research pins it for one minute when rotation is enabled.
 - Apple Reminders can remember a list selection on this Mac. Reconnect and confirm before reading. Write consent remains separate.
 - Market import shows the expected code format in empty review fields for stocks, indices and pairs.
 

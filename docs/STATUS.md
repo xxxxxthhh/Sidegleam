@@ -1,5 +1,13 @@
 # Engineering log
 
+## 2026-12-15 · Watchlist subscriptions and rotation
+
+A symbol template accepts multiple selected watchlist codes. Subscribing makes a single local save. In an offline trial with 40 synthetic symbols and one existing address, Select all offered 39 new subscriptions. No request ran during setup. The scheduled refresh requested all 40 addresses with a peak of six in flight. One simulated timeout left 39 feeds readable. Clearing the selection, rejecting a duplicate and entering a single new code also worked.
+
+Temporary preferences and synthetic AppKit panels showed a ten-second countdown on an ordinary return to Markets and a one-minute pin on a jump from News. Checked both workflows in English and Simplified Chinese at 1100 × 700 and 1920 × 1080 points. No live feeds, quotes, personal accounts or system permissions were used.
+
+`./scripts/check.sh` passed locally with 517 XCTest cases and 778 Swift Testing cases. Release packaging, capability audit and strict ad hoc signature verification passed. Verified the dimensions of all 408 preview PNGs (372 small and 36 large).
+
 ## 2026-12-15 · Everyday dashboard workflows
 
 Public symbol subscriptions use a user-supplied template and the existing feed reader. No publisher is bundled. Market import shows code formats without inferring a venue. Reminders can preselect a saved scope after Connect. Reading still requires confirmation and writes require separate consent.
