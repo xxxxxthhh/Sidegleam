@@ -277,6 +277,23 @@ struct WatchlistRefreshButton: View {
     }
 }
 
+/// One explicit request to open Earnings for a symbol. Each request has a fresh id, so the calendar rebuilds even for the
+/// symbol it already focused. Only the alert path supplies `alert`; only a clicked report date (Research, or the company
+/// drawer opened from Markets or News) supplies `report`.
+struct EarningsTarget: Identifiable {
+    let id = UUID()
+    let symbol: String
+    var alert: EarningsAlert? = nil
+    /// Exact `EarningsEvent.id` of the report date or call clicked in Research or the company drawer.
+    var report: String? = nil
+
+    /// The named entry only while it still exists under this exact symbol. Nil once it moved or was removed, never
+    /// another quarter of the same company.
+    static func destination(_ report: String, symbol: String, in events: [EarningsEvent]) -> String? {
+        events.first { $0.id == report && $0.symbol == symbol && $0.source != .sample }?.id
+    }
+}
+
 /// The personal workspace's plain holder for one page's return point (News, Earnings, Research). A plain reference, so
 /// remembering never re-renders the workspace. In memory only, never written to disk. `end()` runs when the Personal
 /// session stops: it forgets the point and rejects late writes from a view mounted under the previous session.
