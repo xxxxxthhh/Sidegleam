@@ -57,6 +57,24 @@ final class EarningsTests: XCTestCase {
         XCTAssertEqual(EarningsDay.string(Date(timeIntervalSince1970: 1_772_000_000 + 10 * 3600), in: zone), "2026-02-26")
     }
 
+    func testEPSStatsExcludeRevenueFallbackAndSeparateZeroBases() throws {
+        let revenue = event("REV", revEst: 100, revAct: 120)
+        XCTAssertEqual(revenue.outcome(today: today), .beat)
+        let empty = EarningsMath.stats([revenue], today: today)
+        XCTAssertEqual(empty.compared, 0)
+        XCTAssertNil(empty.beatRate)
+        XCTAssertNil(empty.averageSurprisePercent)
+        let rows = [revenue, event("MISS", est: 2, act: 1, revEst: 10, revAct: 20),
+                    event("ZERO", est: 0, act: 1), event("FLAT", est: 0, act: 0),
+                    event("UNKNOWN", act: 4), event("NEG", est: -2, act: -1)]
+        let stats = EarningsMath.stats(rows, today: today)
+        XCTAssertEqual([stats.beats, stats.misses, stats.inline], [2, 1, 1])
+        XCTAssertEqual(stats.compared, 4)
+        XCTAssertEqual(stats.beatRate, 50)
+        XCTAssertEqual(stats.surpriseCount, 2)
+        XCTAssertEqual(stats.averageSurprisePercent, 0)
+    }
+
     func testStatsOnSyntheticSample() throws {
         let sample = EarningsSample.events(today: today)
         let stats = EarningsMath.stats(sample, today: today)
@@ -111,7 +129,10 @@ final class EarningsTests: XCTestCase {
     }
 
     func testReconcileDropsRescheduledProviderRowOnly() {
-        let stale = event("SMPL.A", "2026-03-20", est: 1, source: .twelveData)
+        // Twelve Data rows carry no fiscal period or revenue (see TwelveDataEarnings.parse), so the stale row
+        // is shaped like one. Rows with user-supplied detail are covered in EarningsConsensusTests.
+        var stale = event("SMPL.A", "2026-03-20", est: 1, source: .twelveData)
+        stale.fiscalPeriod = nil
         let manual = event("SMPL.A", "2026-03-21", est: 1, source: .manual)
         let past = event("SMPL.A", "2025-12-20", est: 1, source: .twelveData)
         let other = event("SMPL.B", "2026-03-20", est: 1, source: .twelveData)

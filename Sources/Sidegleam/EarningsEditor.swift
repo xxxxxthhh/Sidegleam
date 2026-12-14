@@ -3,14 +3,22 @@ import SwiftUI
 // Manual add/edit form for one earnings entry, plus the text-backed draft it edits.
 
 enum EarningsDraftIssue: Error, Equatable {
-    case symbol, number, currency, duplicate
+    case symbol, number, currency, duplicate, timing, reportedTime
+    /// An analyst or revision count is not a whole number from 0 to 100000.
+    case count
+    /// EPS trend values were entered without an EPS estimate to anchor "now".
+    case trendWithoutEstimate
 
     func message(chinese: Bool) -> String {
         switch self {
+        case .reportedTime: chinese ? "实际公布时刻需要已公布的每股收益或营收，且不能晚于当前时间。" : "Actual publication requires reported EPS or revenue and a time no later than now."
+        case .timing: chinese ? "请检查日期、24 小时时间和时区。夏令时跳过或重复的分钟无法确定唯一时刻。" : "Check date, 24-hour time and zone. Skipped or repeated local minutes are ambiguous."
         case .symbol: chinese ? "代码只能包含字母、数字、“.”、“-”或“:”，最多 20 个字符。" : "Symbol may only use letters, digits, \".\", \"-\" or \":\", up to 20 characters."
         case .number: chinese ? "数值无法识别。留空表示没有数据。" : "A number could not be read. Leave a field empty when there is no value."
         case .currency: chinese ? "货币必须是三位字母代码，例如 USD。" : "Currency must be a three-letter code such as USD."
         case .duplicate: chinese ? "该代码在这一天已有条目。" : "An entry for this symbol on that date already exists."
+        case .count: chinese ? "分析师数和修订家数必须是 0 到 100000 的整数。" : "Analyst and revision counts must be whole numbers from 0 to 100000."
+        case .trendWithoutEstimate: chinese ? "填写 EPS 趋势前请先填写每股收益预期，它就是趋势的“当前”值。" : "Enter an EPS estimate before the EPS trend; it is the trend's current value."
         }
     }
 }
@@ -18,18 +26,54 @@ enum EarningsDraftIssue: Error, Equatable {
 struct EarningsDraft: Identifiable, Equatable {
     let id = UUID()
     var originalID: String?
-    var symbol: String
-    var date: Date
+    var symbol: String { didSet { if symbol != oldValue { dateStatus = .unknown; callStatus = .unknown } } }
+    var date: Date { didSet { if date != oldValue { dateStatus = .unknown } } }
     var session = EarningsSession.unknown
-    var fiscalPeriod = ""
+    var fiscalPeriod = "" { didSet { if fiscalPeriod != oldValue { if dateStatus != .stale { dateStatus = .unknown }; callStatus = .unknown } } }
+    var dateStatus = EarningsCertainty.unknown
+    var callStatus = EarningsCertainty.unknown
+    var releaseClock = ""
+    var releaseZone = ""
+    var callDay = "" { didSet { if callDay != oldValue { callStatus = .unknown } } }
+    var callClock = "" { didSet { if callClock != oldValue { callStatus = .unknown } } }
+    var callZone = "" { didSet { if callZone != oldValue { callStatus = .unknown } } }
+    var reportedDay = ""
+    var reportedClock = ""
+    var reportedZone = ""
     var currency = "USD"
     var epsEstimate = ""
     var epsActual = ""
     /// Revenue fields are typed in millions of the currency.
     var revenueEstimate = ""
     var revenueActual = ""
+    /// Per-metric currency codes; empty means the entry currency.
+    var epsCurrency = ""
+    var revenueCurrency = ""
+    var epsAnalysts = ""
+    var revenueAnalysts = ""
+    var upLast7Days = ""
+    var downLast7Days = ""
+    var upLast30Days = ""
+    var downLast30Days = ""
+    /// Consensus EPS 7/30/60/90 days ago. "Now" is the EPS estimate.
+    var trend7 = ""
+    var trend30 = ""
+    var trend60 = ""
+    var trend90 = ""
+    var snapshots: [EarningsSnapshotDraft] = []
     private var source = EarningsSource.manual
     private var revisions: [EarningsRevision] = []
+    /// An untouched trend is saved exactly as loaded, so a trend that did not match the estimate is not silently re-anchored.
+    private var originalTrend: EarningsEpsTrend?
+    private var originalTrendText = ["", "", "", ""]
+
+    var trendText: [String] { [trend7, trend30, trend60, trend90] }
+
+    /// True when any consensus detail is filled in; the editor opens that section expanded.
+    var hasConsensusDetail: Bool {
+        !(epsCurrency + revenueCurrency + epsAnalysts + revenueAnalysts + upLast7Days + downLast7Days + upLast30Days + downLast30Days
+          + trendText.joined()).isEmpty || !snapshots.isEmpty
+    }
 
     init(symbol: String, today: String, zone: TimeZone = .current) {
         self.symbol = symbol
@@ -41,7 +85,17 @@ struct EarningsDraft: Identifiable, Equatable {
         symbol = event.symbol
         date = Self.noon(event.day, zone: zone)
         session = event.session
+        releaseClock = event.releaseTime?.time ?? ""
+        releaseZone = event.releaseTime?.zone ?? ""
+        callDay = event.callTime?.day ?? ""
+        callClock = event.callTime?.time ?? ""
+        callZone = event.callTime?.zone ?? ""
+        reportedDay = event.reportedTime?.day ?? ""
+        reportedClock = event.reportedTime?.time ?? ""
+        reportedZone = event.reportedTime?.zone ?? ""
         fiscalPeriod = event.fiscalPeriod ?? ""
+        dateStatus = event.dateStatus ?? .unknown
+        callStatus = event.callStatus ?? .unknown
         currency = event.currency
         epsEstimate = Self.text(event.epsEstimate, scale: 1)
         epsActual = Self.text(event.epsActual, scale: 1)
@@ -49,6 +103,23 @@ struct EarningsDraft: Identifiable, Equatable {
         revenueActual = Self.text(event.revenueActual, scale: 1e6)
         source = event.source
         revisions = event.revisions
+        epsCurrency = event.epsCurrency ?? ""
+        revenueCurrency = event.revenueCurrency ?? ""
+        epsAnalysts = event.epsAnalysts.map(String.init) ?? ""
+        revenueAnalysts = event.revenueAnalysts.map(String.init) ?? ""
+        let counts = event.revisionCounts
+        upLast7Days = counts?.upLast7Days.map(String.init) ?? ""
+        downLast7Days = counts?.downLast7Days.map(String.init) ?? ""
+        upLast30Days = counts?.upLast30Days.map(String.init) ?? ""
+        downLast30Days = counts?.downLast30Days.map(String.init) ?? ""
+        let trend = event.epsTrend
+        trend7 = Self.text(trend?.d7, scale: 1)
+        trend30 = Self.text(trend?.d30, scale: 1)
+        trend60 = Self.text(trend?.d60, scale: 1)
+        trend90 = Self.text(trend?.d90, scale: 1)
+        originalTrend = trend
+        originalTrendText = [trend7, trend30, trend60, trend90]
+        snapshots = event.consensus.map(EarningsSnapshotDraft.init(snapshot:))
     }
 
     private static func noon(_ day: String, zone: TimeZone) -> Date {
@@ -63,7 +134,7 @@ struct EarningsDraft: Identifiable, Equatable {
         return calendar.date(from: parts) ?? Date()
     }
 
-    private static func text(_ value: Double?, scale: Double) -> String {
+    static func text(_ value: Double?, scale: Double) -> String {
         guard let value, value.isFinite else { return "" }
         return (value / scale).formatted(.number.grouping(.never).precision(.fractionLength(0...4)).locale(Locale(identifier: "en_US")))
     }
@@ -77,15 +148,81 @@ struct EarningsDraft: Identifiable, Equatable {
         return .some(value)
     }
 
+    /// Empty text is "unknown". Returns nil when the text is not a whole number from 0 to 100000.
+    static func count(_ text: String) -> Int?? {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty { return .some(nil) }
+        guard let value = Int(cleaned), (0...100_000).contains(value) else { return nil }
+        return .some(value)
+    }
+
+    /// Empty text means the entry currency. Returns nil for an invalid code.
+    private static func metricCurrency(_ text: String) -> String?? {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty { return .some(nil) }
+        guard let code = EarningsCodec.cleanCurrency(cleaned) else { return nil }
+        return .some(code)
+    }
+
+    func standaloneCall(now: Date) -> EarningsEvent? {
+        let moment = EarningsMoment(day: callDay, time: callClock, zone: callZone)
+        return EarningsCodec.normalized(EarningsEvent(symbol: symbol, day: callDay, callOnly: true,
+            fiscalPeriod: fiscalPeriod, callStatus: callStatus == .unknown ? nil : callStatus,
+            callTime: moment, source: source, updatedAt: now))
+    }
+
     func build(now: Date, zone: TimeZone = .current) -> Result<EarningsEvent, EarningsDraftIssue> {
         guard let symbol = EarningsCodec.cleanSymbol(symbol) else { return .failure(.symbol) }
         guard let currency = EarningsCodec.cleanCurrency(currency) else { return .failure(.currency) }
+        guard let epsCode = Self.metricCurrency(epsCurrency), let revenueCode = Self.metricCurrency(revenueCurrency) else { return .failure(.currency) }
         guard let epsEst = Self.number(epsEstimate), let epsAct = Self.number(epsActual),
               let revEst = Self.number(revenueEstimate), let revAct = Self.number(revenueActual) else { return .failure(.number) }
-        let event = EarningsEvent(symbol: symbol, day: EarningsDay.string(date, in: zone), session: session, fiscalPeriod: fiscalPeriod,
+        guard let epsN = Self.count(epsAnalysts), let revenueN = Self.count(revenueAnalysts),
+              let up7 = Self.count(upLast7Days), let down7 = Self.count(downLast7Days),
+              let up30 = Self.count(upLast30Days), let down30 = Self.count(downLast30Days) else { return .failure(.count) }
+        let trend: EarningsEpsTrend?
+        if trendText == originalTrendText {
+            trend = originalTrend
+        } else {
+            guard let t7 = Self.number(trend7), let t30 = Self.number(trend30), let t60 = Self.number(trend60), let t90 = Self.number(trend90) else {
+                return .failure(.number)
+            }
+            if t7 == nil, t30 == nil, t60 == nil, t90 == nil {
+                trend = nil
+            } else {
+                guard let current = epsEst else { return .failure(.trendWithoutEstimate) }
+                trend = EarningsEpsTrend(current: current, d7: t7, d30: t30, d60: t60, d90: t90, currency: nil)
+            }
+        }
+        var consensus: [EarningsConsensusSnapshot] = []
+        for row in snapshots {
+            switch row.build(epsCurrency: epsCode ?? currency, revenueCurrency: revenueCode ?? currency) {
+            case .failure(let problem): return .failure(problem)
+            case .success(let snapshot?): consensus.append(snapshot)
+            case .success(nil): break
+            }
+        }
+        let counts = EarningsRevisionCounts(upLast7Days: up7, downLast7Days: down7, upLast30Days: up30, downLast30Days: down30)
+        let day = EarningsDay.string(date, in: zone)
+        let release = releaseClock.isEmpty && releaseZone.isEmpty ? nil : EarningsMoment(day: day, time: releaseClock, zone: releaseZone)
+        let call = callClock.isEmpty && callDay.isEmpty && callZone.isEmpty ? nil : EarningsMoment(day: callDay, time: callClock, zone: callZone)
+        if let release, release.instant == nil { return .failure(.timing) }
+        if let call, call.instant == nil { return .failure(.timing) }
+        let reported = reportedDay.isEmpty && reportedClock.isEmpty && reportedZone.isEmpty ? nil : EarningsMoment(day: reportedDay, time: reportedClock, zone: reportedZone)
+        if let reported {
+            guard let at = reported.instant else { return .failure(.timing) }
+            guard at <= now, epsAct != nil || revAct != nil else { return .failure(.reportedTime) }
+        }
+        let event = EarningsEvent(symbol: symbol, day: day, session: session, fiscalPeriod: fiscalPeriod,
+                                  dateStatus: dateStatus == .unknown ? nil : dateStatus,
+                                  callStatus: call == nil || callStatus == .unknown ? nil : callStatus,
+                                  releaseTime: release, callTime: call, reportedTime: reported,
                                   currency: currency, epsEstimate: epsEst, epsActual: epsAct,
                                   revenueEstimate: revEst.map { $0 * 1e6 }, revenueActual: revAct.map { $0 * 1e6 },
-                                  revisions: revisions, source: source, updatedAt: now)
+                                  revisions: revisions, source: source, updatedAt: now,
+                                  epsCurrency: epsCode, revenueCurrency: revenueCode, epsTrend: trend,
+                                  epsAnalysts: epsN == 0 ? nil : epsN, revenueAnalysts: revenueN == 0 ? nil : revenueN,
+                                  revisionCounts: counts.isEmpty ? nil : counts, consensus: consensus)
         guard let clean = EarningsCodec.normalized(event) else { return .failure(.symbol) }
         return .success(clean)
     }

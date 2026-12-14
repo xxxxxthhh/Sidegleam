@@ -19,7 +19,8 @@ struct EarningsPalette {
         switch outcome {
         case .beat: accent
         case .miss: negative
-        case .awaiting: warn
+        case .callOnly: accent
+        case .awaiting, .stale: warn
         case .inline, .noEstimate: ink.opacity(0.6)
         case .upcoming: ink.opacity(0.85)
         }
@@ -127,10 +128,12 @@ struct EarningsView: View {
         .task {
             store.load()
             if store.storageFailed {
+                let name = store.corruptBackupName ?? "earnings.corrupt.json"
                 notice = store.recoveredCorruptFile
-                    ? EarningsNotice(en: "The saved calendar could not be read. It was kept as earnings.corrupt.json and a new calendar was started.",
-                                     zh: "已保存的日历无法读取，已另存为 earnings.corrupt.json，并开始了新的日历。", isError: true)
-                    : EarningsNotice(en: "The saved calendar could not be read.", zh: "已保存的日历无法读取。", isError: true)
+                    ? EarningsNotice(en: "The saved calendar could not be read. It was kept as \(name) and a new calendar was started.",
+                                     zh: "已保存的日历无法读取，已另存为 \(name)，并开始了新的日历。", isError: true)
+                    : EarningsNotice(en: "The saved calendar could not be read and could not be moved aside, so nothing will be written over it.",
+                                     zh: "已保存的日历无法读取，也无法另存，因此不会覆盖该文件。", isError: true)
             }
         }
         .onDisappear { fetchTask?.cancel() }
@@ -164,8 +167,8 @@ struct EarningsView: View {
             }
             Button(tr("Cancel", "取消"), role: .cancel) {}
         } message: {
-            Text(tr("All \(store.events.count) entries will be removed from this Mac. Export first if you want a copy.",
-                    "将从本机移除全部 \(store.events.count) 条记录。如需保留，请先导出。"))
+            Text(tr("All \(store.events.count) entries and \(store.months.count) forecasts will be removed from this Mac. Export first if you want a copy.",
+                    "将从本机移除全部 \(store.events.count) 条记录及 \(store.months.count) 条月份预测。如需保留，请先导出。"))
         }
         .alert(tr("Fetch earnings from Twelve Data?", "从 Twelve Data 获取财报数据？"), isPresented: $askFetch) {
             Button(tr("Fetch", "获取")) { runFetch(fetchTargets) }
@@ -575,7 +578,9 @@ struct EarningsView: View {
     // MARK: Actions
 
     private func reportStorage() {
-        if store.storageFailed {
+        if let rejection = store.lastRejection {
+            notice = EarningsNotice(en: rejection.storeMessage(chinese: false), zh: rejection.storeMessage(chinese: true), isError: true)
+        } else if store.storageFailed {
             notice = EarningsNotice(en: "The calendar could not be saved to this Mac. Your change is kept only until the app closes.",
                                     zh: "日历无法保存到本机。本次修改仅保留到应用关闭。", isError: true)
         }
@@ -601,13 +606,20 @@ struct EarningsView: View {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= EarningsCodec.maxBytes else { throw EarningsCodecError.tooLarge }
             let result = try EarningsCodec.decode(Data(contentsOf: url), markAs: .imported)
-            let summary = store.merge(result.events)
+            let priorMonths = store.months.count
+            let summary = store.merge(import: result)
+            let addedMonths = store.months.count - priorMonths
             scope = .all
+            let conflicts = summary.periodConflicts
+            let accepted = result.events.count - conflicts.count
+            let warning = conflicts.first.map { "Skipped \(conflicts.count) quarter conflict(s), first \($0). " } ?? ""
+            let warningZH = conflicts.first.map { "财季冲突跳过 \(conflicts.count) 条，首条 \($0)。" } ?? ""
             notice = EarningsNotice(
-                en: "Imported \(result.events.count) entries: \(summary.added) new, \(summary.updated) updated, \(summary.revised) estimate revisions, \(result.skipped) skipped as invalid.",
-                zh: "已导入 \(result.events.count) 条：新增 \(summary.added)，更新 \(summary.updated)，预期修订 \(summary.revised)，因无效跳过 \(result.skipped)。",
-                isError: result.events.isEmpty && result.skipped > 0)
+                en: warning + "Imported \(accepted) entries: \(summary.added) new, \(summary.updated) updated, \(summary.revised) estimate revisions, \(result.skipped) skipped as invalid. New forecasts: \(addedMonths)/\(result.months.count).",
+                zh: warningZH + "已导入 \(accepted) 条：新增 \(summary.added)，更新 \(summary.updated)，预期修订 \(summary.revised)，因无效跳过 \(result.skipped)。新增预测 \(addedMonths)/\(result.months.count)。",
+                isError: !conflicts.isEmpty || (result.events.isEmpty && result.months.isEmpty && result.skipped > 0))
             reportStorage()
+            if store.lastRejection != nil { return }
         } catch let error as EarningsCodecError {
             notice = EarningsNotice(en: error.message(chinese: false), zh: error.message(chinese: true), isError: true)
         } catch {
@@ -624,8 +636,9 @@ struct EarningsView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let events = sample ? EarningsSample.events(today: today) : store.events
-            try EarningsCodec.encode(events, now: Date()).write(to: url, options: .atomic)
-            notice = EarningsNotice(en: "Saved \(events.count) entries to \(url.lastPathComponent).", zh: "已将 \(events.count) 条记录保存到 \(url.lastPathComponent)。")
+            let months = sample ? [:] : store.months
+            try EarningsCodec.encode(EarningsCodec.withoutLinks(events), now: Date(), months: months).write(to: url, options: .atomic)
+            notice = EarningsNotice(en: "Saved \(events.count) entries and \(months.count) forecasts to \(url.lastPathComponent).", zh: "已将 \(events.count) 条记录及 \(months.count) 条月份预测保存到 \(url.lastPathComponent)。")
         } catch {
             notice = EarningsNotice(en: "The file could not be saved.", zh: "无法保存该文件。", isError: true)
         }
