@@ -10,7 +10,10 @@ struct TasksView: View {
 
     @State private var mode: Mode = .local
     @State private var board = TaskBoardModel()
-    @State private var reminders: RemindersModel?
+    let reminders: RemindersModel
+    /// Local `yyyy-MM-dd`, owned by the workspace and re-read on wake, day change, time-zone change and activation.
+    /// Only this value changes, so filters, drafts, the open editor and pending reminder writes stay.
+    let today: String
 
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
@@ -28,21 +31,15 @@ struct TasksView: View {
             Divider()
             switch mode {
             case .local:
-                LocalTasksPane(chinese: chinese, board: board)
+                LocalTasksPane(chinese: chinese, board: board, today: today)
             case .reminders:
-                if let reminders {
-                    RemindersPane(chinese: chinese, model: reminders, board: board)
-                }
+                RemindersPane(chinese: chinese, model: reminders, board: board)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { board.loadIfNeeded() }
-        .onChange(of: mode) { _, new in
-            if new == .reminders, reminders == nil {
-                reminders = RemindersModel(provider: EventKitRemindersProvider())
-            }
-        }
+
     }
 }
 
@@ -86,6 +83,7 @@ private struct GroupHeader: View {
 private struct LocalTasksPane: View {
     let chinese: Bool
     let board: TaskBoardModel
+    let today: String
 
     @State private var title = ""
     @State private var hasDue = false
@@ -93,7 +91,6 @@ private struct LocalTasksPane: View {
     @State private var priority: TaskPriority = .none
     @State private var filter = TaskFilter()
     @State private var editing: LocalTask?
-    @State private var today = DayStamp.string(from: Date())
 
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
@@ -113,10 +110,6 @@ private struct LocalTasksPane: View {
                 _ = board.update(id: task.id, title: t, notes: n, due: d, priority: p)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            today = DayStamp.string(from: Date())
-        }
-        .onAppear { today = DayStamp.string(from: Date()) }
     }
 
     private var addBar: some View {
@@ -312,7 +305,101 @@ private struct TaskEditor: View {
 
 // MARK: - Apple Reminders
 
-private struct RemindersPane: View {
+struct ReminderProgressBar: View {
+    let progress: ReminderProgress
+    let chinese: Bool
+    var scope: String? = nil
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                Circle().stroke(.secondary.opacity(0.22), lineWidth: 3)
+                Circle().trim(from: 0, to: progress.fraction).stroke(Color.accentColor, style: .init(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }.frame(width: 22, height: 22).accessibilityHidden(true)
+            Text((scope ?? (chinese ? "提醒事项" : "Reminders")) + (chinese ? " · 今日" : " · Today"))
+            Text("\(progress.done)/\(progress.total)").bold()
+            if progress.overdue > 0 {
+                Text((chinese ? "逾期 " : "Overdue ") + String(progress.overdue)).foregroundStyle(.orange)
+            }
+            if progress.pending > 0 {
+                Text((chinese ? "待写入 " : "Pending ") + String(progress.pending)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }.font(.callout.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+            .accessibilityElement(children: .combine)
+            .help(chinese ? "今日完成（含待写入）与仍逾期、今天到期的提醒事项" : "Completed today including pending changes, plus open overdue and due-today reminders")
+    }
+}
+
+struct ReminderListChooser: View {
+    let chinese: Bool
+    let model: RemindersModel
+    let close: () -> Void
+    @State private var draft: Set<String>
+    @State private var all: Bool
+
+    init(chinese: Bool, model: RemindersModel, close: @escaping () -> Void) {
+        self.chinese = chinese
+        self.model = model
+        self.close = close
+        _draft = State(initialValue: model.listIDs ?? [])
+        _all = State(initialValue: model.scopeConfirmed && model.listIDs == nil)
+    }
+
+    private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private var available: Set<String> { Set(model.lists.map(\.id)) }
+    private var missing: Set<String> { draft.subtracting(available) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.scopeConfirmed ? tr("Reminder lists", "提醒事项列表") : tr("Choose lists to read", "选择要读取的列表")).font(.headline)
+            if !model.scopeConfirmed {
+                Text(tr("Only list names and sources are shown. Choose a scope before loading reminders or today's progress.", "目前仅展示列表名称与来源。确认范围后才会读取提醒事项和今日完成进度。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Picker(tr("Scope", "范围"), selection: $all) {
+                Text(tr("All lists", "所有列表")).tag(true)
+                Text(tr("Selected lists", "指定列表")).tag(false)
+            }.labelsHidden().pickerStyle(.segmented)
+            if all {
+                Text(tr("Includes newly added lists.", "包含以后新增的列表。")).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(model.lists) { list in
+                            Toggle(list.label(in: model.lists), isOn: Binding(
+                                get: { draft.contains(list.id) },
+                                set: { if $0 { draft.insert(list.id) } else { draft.remove(list.id) } }
+                            )).toggleStyle(.checkbox)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                }.frame(height: 140)
+                if !missing.isEmpty {
+                    Button(tr("Remove unavailable lists", "移除不可用列表") + " (\(missing.count))") { draft.formIntersection(available) }
+                }
+            }
+            if model.scopeConfirmed {
+                Text(tr("Changing lists cancels pending completions and clears Undo.", "切换列表将取消待写入项并清空撤销记录。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Button(tr("Refresh list names", "刷新列表名称")) { Task { await model.reload() } }
+            }
+            HStack {
+                if !all { Text(tr("Selected", "已选") + " · \(draft.count)").monospacedDigit() }
+                Spacer()
+                Button(model.scopeConfirmed ? tr("Cancel", "取消") : tr("Disconnect", "断开连接"), action: close).keyboardShortcut(.cancelAction)
+                Button(model.scopeConfirmed ? tr("Apply", "应用") : tr("Load reminders", "读取提醒事项")) {
+                    let ids = all ? nil : draft
+                    if model.scopeConfirmed { close() }
+                    Task { await model.selectLists(ids) }
+                }.keyboardShortcut(.defaultAction).disabled(!all && (draft.isEmpty || !missing.isEmpty))
+            }
+        }.padding(16).frame(width: 345)
+    }
+}
+
+struct RemindersPane: View {
+    @State private var choosingLists = false
     let chinese: Bool
     let model: RemindersModel
     let board: TaskBoardModel
@@ -320,7 +407,6 @@ private struct RemindersPane: View {
     @State private var confirmWriteBack = false
     @State private var confirmCopyAll = false
     @State private var filter = TaskFilter()
-    @State private var today = DayStamp.string(from: Date())
 
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
@@ -330,20 +416,30 @@ private struct RemindersPane: View {
                 gate
             } else {
                 switch model.access {
-                case .full: connected
+                case .full:
+                    if model.scopeConfirmed {
+                        connected
+                    } else {
+                        if let failure = model.failure { failureBar(failure) }
+                        ReminderListChooser(chinese: chinese, model: model) { model.disconnect() }
+                    }
                 case .notDetermined: gate
                 case .denied, .writeOnly, .restricted: blocked
                 }
             }
         }
-        .onAppear { today = DayStamp.string(from: Date()); model.refreshAccess() }
+        .onAppear { model.refreshAccess() }
+        .onDisappear {
+            model.cancelPending()
+            if model.connected && !model.scopeConfirmed { model.disconnect() }
+        }
         .confirmationDialog(tr("Allow completing reminders from Sidegleam?", "允许 Sidegleam 完成提醒事项？"),
                             isPresented: $confirmWriteBack, titleVisibility: .visible) {
             Button(tr("Allow for this session", "本次运行允许")) { model.writeBackConsent = true }
             Button(tr("Cancel", "取消"), role: .cancel) {}
         } message: {
-            Text(tr("Checking a reminder here will mark it completed in the Reminders app. This permission is not remembered after you quit.",
-                    "在此勾选提醒事项会在“提醒事项”App 中将其标记为已完成。退出后此许可不会保留。"))
+            Text(tr("Checking a reminder writes to Apple Reminders after 1.5 seconds. Click it again or leave the pane before then to cancel. Permission expires when you quit.",
+                    "勾选后 1.5 秒写入系统提醒事项。期间再次点击或离开面板可取消。退出应用后此许可失效。"))
         }
         .confirmationDialog(tr("Copy open reminders to local tasks?", "将未完成提醒事项复制为本地任务？"),
                             isPresented: $confirmCopyAll, titleVisibility: .visible) {
@@ -357,8 +453,8 @@ private struct RemindersPane: View {
 
     private var gate: some View {
         info(icon: "checklist", title: tr("Apple Reminders is off", "Apple 提醒事项未启用"),
-             text: tr("Sidegleam reads nothing from Reminders until you connect. Connecting asks macOS for full access to your reminders; the data stays in memory and is not copied into local tasks unless you choose to.",
-                      "连接之前 Sidegleam 不会读取提醒事项。连接时 macOS 会请求访问提醒事项的完整权限；数据只保留在内存中，除非你选择，否则不会复制到本地任务。")) {
+             text: tr("Connect requests full macOS access and lists available calendars. You choose which lists to read before Sidegleam loads any reminders.",
+                      "连接时 macOS 会请求提醒事项的完整访问权限。Sidegleam 先列出可用列表，确认范围后才读取提醒事项。")) {
             Button(tr("Connect to Reminders…", "连接提醒事项…")) { Task { await model.connect() } }
                 .buttonStyle(.borderedProminent).disabled(model.connecting)
         }
@@ -379,7 +475,7 @@ private struct RemindersPane: View {
                         }
                     }
                 }
-                Button(tr("Check again", "重新检查")) { model.refreshAccess() }
+                Button(tr("Check again", "重新检查")) { Task { await model.reload() } }
             }
         }
     }
@@ -407,6 +503,22 @@ private struct RemindersPane: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 260)
                 TextField(tr("Search", "搜索"), text: $filter.query).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
                 Spacer()
+                Picker(tr("Minimum priority", "最低优先级"), selection: $filter.minimumPriority) {
+                    ForEach(TaskPriority.allCases, id: \.self) { priority in
+                        Text(priority == .none ? tr("Any", "不限") : priority.title(chinese: chinese)).tag(priority)
+                    }
+                }.fixedSize()
+            }.padding(.horizontal, 20).padding(.top, 10)
+            HStack(spacing: 10) {
+                Button {
+                    choosingLists = true
+                } label: {
+                    Label(model.listLabel(chinese: chinese) ?? tr("All lists", "所有列表"), systemImage: "checklist")
+                        .lineLimit(1).frame(maxWidth: 220, alignment: .leading)
+                }.popover(isPresented: $choosingLists) {
+                    ReminderListChooser(chinese: chinese, model: model) { choosingLists = false }
+                }
+                Spacer()
                 Toggle(tr("Allow completing reminders", "允许完成提醒事项"), isOn: Binding(
                     get: { model.writeBackConsent },
                     set: { on in if on { confirmWriteBack = true } else { model.writeBackConsent = false } }))
@@ -414,12 +526,24 @@ private struct RemindersPane: View {
                 Button(tr("Copy shown to local tasks…", "复制当前显示到本地任务…")) { confirmCopyAll = true }
                     .disabled(ReminderCopy.eligible(from: filter.apply(model.items), existing: board.list).isEmpty)
                 Button(tr("Refresh", "刷新")) { Task { await model.reload() } }.disabled(model.loading)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(tr("Reload reminders from the connected lists (⌘R)", "重新读取已连接的提醒事项列表（⌘R）"))
                 Button(tr("Disconnect", "断开")) { model.disconnect() }
             }
             .padding(.horizontal, 20).padding(.vertical, 10)
             Divider()
+            if let progress = model.progress {
+                ReminderProgressBar(progress: progress, chinese: chinese, scope: model.listLabel(chinese: chinese)).padding(.horizontal, 20).padding(.vertical, 8)
+            }
             if let f = model.failure { failureBar(f) }
             list
+            if !model.pending.isEmpty {
+                HStack {
+                    Text(tr("Pending completion", "等待写入") + " · " + String(model.pending.count))
+                    Button(tr("Cancel pending", "取消待写入项")) { model.cancelPending() }
+                    Spacer()
+                }.font(.callout).padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
+            }
             if model.lastUndo != nil {
                 HStack {
                     Text(tr("Reminder completed in the Reminders app.", "已在“提醒事项”App 中完成该提醒。")).font(.callout)
@@ -429,13 +553,12 @@ private struct RemindersPane: View {
                 .padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
             }
         }
-        .task { if !model.hasLoaded { await model.reload() } }
     }
 
     private func failureBar(_ f: RemindersError) -> some View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(f == .accessLost ? tr("Access to Reminders was revoked.", "对提醒事项的访问已被撤销。")
+            Text(model.unavailableLists ? tr("A selected list is unavailable. Review your selection.", "部分已选列表不可用，请重新选择。") : f == .accessLost ? tr("Access to Reminders was revoked.", "对提醒事项的访问已被撤销。")
                  : tr("The Reminders request failed. Try again.", "提醒事项请求失败，请重试。")).font(.callout)
             Spacer()
         }
@@ -443,7 +566,8 @@ private struct RemindersPane: View {
     }
 
     @ViewBuilder private var list: some View {
-        let groups = TaskBoardLogic.grouped(filter.apply(model.items), today: today)
+        // The model's current local day, not the loaded one: after a missed or failed cross-day read the rows regroup.
+        let groups = TaskBoardLogic.grouped(filter.apply(model.items), today: model.todayStamp)
         if model.loading && model.items.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if groups.isEmpty {
@@ -464,11 +588,13 @@ private struct RemindersPane: View {
 
     private func row(_ item: ReminderItem, group: DueGroup) -> some View {
         HStack(spacing: 10) {
-            Button { model.setCompleted(item.id, !item.isDone) } label: {
-                Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle").font(.title3)
+            let pending = model.pending[item.id] != nil
+            Button { model.toggleCompletion(item.id) } label: {
+                Image(systemName: pending ? "clock.badge.checkmark" : (item.isDone ? "checkmark.circle.fill" : "circle")).font(.title3)
             }
+            .accessibilityLabel(pending ? tr("Cancel completion", "取消完成") : (item.isDone ? tr("Reopen", "重新打开") : tr("Complete", "完成")))
             .buttonStyle(.plain).disabled(!model.canWriteBack)
-            .help(model.canWriteBack ? "" : tr("Turn on “Allow completing reminders” to change reminders.", "打开“允许完成提醒事项”后才能修改提醒事项。"))
+            .help(model.canWriteBack ? (pending ? tr("Click again to cancel", "再次点击取消") : "") : tr("Turn on “Allow completing reminders” to change reminders.", "打开“允许完成提醒事项”后才能修改提醒事项。"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title.isEmpty ? tr("(untitled)", "（无标题）") : item.title).strikethrough(item.isDone)
                 if !item.listTitle.isEmpty { Text(item.listTitle).font(.caption).foregroundStyle(.secondary) }

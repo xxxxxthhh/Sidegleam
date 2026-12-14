@@ -15,6 +15,20 @@ enum RemindersAccess: Equatable, Sendable {
     var needsSystemSettings: Bool { self == .denied || self == .writeOnly }
 }
 
+struct ReminderList: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let source: String
+
+    func label(in lists: [Self]) -> String {
+        let matches = lists.filter { $0.title == title }
+        guard matches.count > 1 else { return title }
+        let siblings = matches.filter { $0.source == source }.sorted { $0.id < $1.id }
+        let number = siblings.count > 1 ? " #" + String((siblings.firstIndex(of: self) ?? 0) + 1) : ""
+        return title + (source.isEmpty ? "" : " · " + source) + number
+    }
+}
+
 struct ReminderItem: Identifiable, Hashable, Sendable, TaskBoardRow {
     let id: String
     var title: String
@@ -24,6 +38,15 @@ struct ReminderItem: Identifiable, Hashable, Sendable, TaskBoardRow {
     var priorityLevel: TaskPriority
     var sortStamp: Date
     var dueClock: String? = nil
+    // In-memory only. Recompute local labels even when the next EventKit read fails.
+    var timedDue: DateComponents? = nil
+
+    func localized(in calendar: Calendar) -> Self {
+        guard let timedDue else { return self }
+        var row = self
+        (row.dueDay, row.dueClock) = Self.deadline(timedDue, local: calendar)
+        return row
+    }
 
     /// EventKit priority: 0 none, 1-4 high, 5 medium, 6-9 low.
     static func priority(fromEventKit value: Int) -> TaskPriority {
@@ -59,10 +82,21 @@ protocol RemindersProviding: AnyObject {
     func currentAccess() -> RemindersAccess
     /// Triggers the system prompt when undetermined. Call only from a user click.
     func requestAccess() async throws -> RemindersAccess
-    func fetchIncomplete() async throws -> [ReminderItem]
+    func calendars() throws -> [ReminderList]
+    func fetchIncomplete(listIDs: Set<String>?) async throws -> [ReminderItem]
+    func completedIDs(in day: DateInterval, listIDs: Set<String>?) async throws -> Set<String>
     func setCompleted(id: String, _ done: Bool) throws
     /// Releases any EventKit objects. Called on Disconnect.
     func reset()
+}
+
+struct ReminderProgress: Equatable {
+    let done: Int
+    let pending: Int
+    let overdue: Int
+    let due: Int
+    var total: Int { done + overdue + due }
+    var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
 }
 
 enum RemindersError: Error, Equatable { case accessLost, notFound, failed }
@@ -75,18 +109,153 @@ final class RemindersModel {
     private(set) var connecting = false
     private(set) var access: RemindersAccess = .notDetermined
     private(set) var items: [ReminderItem] = []
+    private(set) var lists: [ReminderList] = []
+    private(set) var scopeConfirmed = false
+    private(set) var listIDs: Set<String>?
+    var unavailableLists: Bool {
+        guard let listIDs else { return false }
+        return listIDs.isEmpty || !listIDs.isSubset(of: Set(lists.map(\.id)))
+    }
+
+    func listLabel(chinese: Bool) -> String? {
+        guard let listIDs else { return nil }
+        if unavailableLists { return chinese ? "列表不可用" : "Unavailable lists" }
+        if listIDs.count == 1 { return lists.first { listIDs.contains($0.id) }?.label(in: lists) }
+        return chinese ? "已选 \(listIDs.count) 个列表" : "\(listIDs.count) lists selected"
+    }
+
+    func selectLists(_ ids: Set<String>?) async {
+        guard connected, !connecting, access.canRead, ids?.isEmpty != true,
+              !scopeConfirmed || listIDs != ids else { return }
+        clearRows()
+        scopeConfirmed = true
+        listIDs = ids
+        await reload()
+    }
     private(set) var loading = false
     private(set) var failure: RemindersError?
     private(set) var lastUndo: String?   // reminder id whose completion can be reverted
     private(set) var hasLoaded = false
     /// In-app consent for writing completion back. Off by default; deliberately not persisted.
-    var writeBackConsent = false
+    var writeBackConsent = false {
+        didSet {
+            if !writeBackConsent { cancelPending(); lastUndo = nil }
+        }
+    }
+    private(set) var pending: [String: UUID] = [:]
+    @ObservationIgnored private var delayedWrites: [String: Task<Void, Never>] = [:]
+    private var fetchID: UUID?
+
+    func cancelPending() {
+        for task in delayedWrites.values { task.cancel() }
+        delayedWrites.removeAll()
+        pending.removeAll()
+    }
+
+    /// A second click cancels only this row. An expired task cannot consume a newer click.
+    func toggleCompletion(_ id: String) {
+        if pending.removeValue(forKey: id) != nil {
+            delayedWrites.removeValue(forKey: id)?.cancel()
+            return
+        }
+        guard canWriteBack, let item = items.first(where: { $0.id == id }) else { return }
+        if item.isDone { setCompleted(id, false); return }
+        let token = UUID()
+        pending[id] = token
+        delayedWrites[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            self?.finishCompletion(id, token: token)
+        }
+    }
+
+    func finishCompletion(_ id: String, token: UUID) {
+        guard pending[id] == token else { return }
+        pending[id] = nil
+        delayedWrites.removeValue(forKey: id)?.cancel()
+        guard canWriteBack, items.contains(where: { $0.id == id && !$0.isDone }) else { return }
+        setCompleted(id, true)
+    }
+
+    private func invalidateFetch() {
+        fetchID = nil
+        loading = false
+    }
 
     private let provider: RemindersProviding
     /// Bumped by connect and disconnect. Async results from an older generation are discarded.
     private var generation = 0
 
-    init(provider: RemindersProviding) { self.provider = provider }
+    private let clock: () -> Date
+    private let calendar: () -> Calendar
+    private var completed: Set<String> = []
+    private(set) var loadedDay: DateInterval?
+    private var today: DateInterval? { calendar().dateInterval(of: .day, for: clock()) }
+    /// The local day as last re-read by `noteClockChange()`. Reading it in `progress` and `todayStamp` makes views
+    /// re-render on wake, day or time-zone changes even when no reload runs (hidden window, failed read).
+    private(set) var observedDay: DateInterval?
+
+    init(provider: RemindersProviding, clock: @escaping () -> Date = { Date() }, calendar: @escaping () -> Calendar = { .current }) {
+        self.provider = provider
+        self.clock = clock
+        self.calendar = calendar
+    }
+
+    /// Re-reads the local day after a system clock signal. Pure: no EventKit call, no fetch, no state cleared.
+    func noteClockChange() {
+        let day = today
+        guard observedDay != day else { return }
+        observedDay = day
+        let local = calendar()
+        let updated = items.map { $0.localized(in: local) }
+        if updated != items { items = updated }
+    }
+
+    /// Local `yyyy-MM-dd` for grouping reminder rows; follows the clock even before the next successful read.
+    var todayStamp: String {
+        _ = observedDay
+        return DayStamp.string(from: clock(), calendar: calendar())
+    }
+
+    /// Whether a system signal may start an automatic refresh: visible, connected and not mid-connect.
+    func automaticRefreshAllowed(visible: Bool) -> Bool { visible && connected && !connecting }
+
+    var progress: ReminderProgress? {
+        _ = observedDay
+        guard connected, access.canRead, let loadedDay, loadedDay == today else { return nil }
+        let stamp = DayStamp.string(from: loadedDay.start, calendar: calendar())
+        let remaining = items.filter { !$0.isDone && pending[$0.id] == nil }
+        return ReminderProgress(done: completed.count + pending.count, pending: pending.count,
+                                overdue: remaining.count { DueGroup.group(dueDay: $0.dueDay, isDone: false, today: stamp) == .overdue },
+                                due: remaining.count { $0.dueDay == stamp })
+    }
+
+    static func preview(chinese: Bool, initial: Bool = false) -> RemindersModel {
+        let model = RemindersModel(provider: OfflineReminderProvider())
+        model.connected = true
+        model.access = .full
+        let title = chinese ? "研究" : "Research"
+        model.lists = [ReminderList(id: "a", title: title, source: "Work"), ReminderList(id: "b", title: title, source: "Home"),
+                       ReminderList(id: "c", title: chinese ? "购物" : "Shopping", source: "Home")]
+        if initial { return model }
+        model.scopeConfirmed = true
+        model.hasLoaded = true
+        model.loadedDay = model.today
+        model.listIDs = ["a", "b"]
+        let stamp = DayStamp.string(from: Date())
+        model.completed = ["done"]
+        let titles = chinese ? ["核对上周笔记", "阅读季度报告", "整理会议记录", "检查日历"] : ["Check last week's notes", "Read quarterly report", "Organize meeting notes", "Review calendar"]
+        model.items = titles.enumerated().map { i, text in
+            ReminderItem(id: String(i), title: text, listTitle: title, dueDay: DayStamp.adding(days: [-1, 0, 0, 1][i], to: stamp),
+                         isDone: false, priorityLevel: [.high, .high, .medium, .none][i], sortStamp: Date(),
+                         dueClock: ["17:00", "09:30", nil, "14:00"][i])
+        }
+        return model
+    }
+
+    func refreshIfConnected() async {
+        guard connected, !connecting else { return }
+        await reload(automatic: true)
+    }
 
     func refreshAccess() {
         guard connected else { return }
@@ -95,50 +264,92 @@ final class RemindersModel {
     }
 
     func connect() async {
+        guard !connecting, !scopeConfirmed else { return }
+        dropData()
         generation += 1
         let gen = generation
         connected = true
         connecting = true
         failure = nil
         let result: RemindersAccess
-        do { result = try await provider.requestAccess() } catch { failure = .failed; result = provider.currentAccess() }
+        do { result = try await provider.requestAccess() } catch {
+            guard gen == generation, connected else { return }
+            failure = .failed
+            result = provider.currentAccess()
+        }
         guard gen == generation else { return }
         connecting = false
         access = result
         if access.canRead { await reload() } else { dropData() }
     }
 
-    func reload() async {
-        guard connected else { return }
+    func reload(automatic: Bool = false) async {
+        guard connected, !connecting, let day = today else { return }
         refreshAccess()
         guard access.canRead else { return }
         let gen = generation
+        let ticket = UUID()
+        fetchID = ticket
         loading = true
-        defer { if gen == generation { loading = false } }
+        defer { if fetchID == ticket { invalidateFetch() } }
         do {
-            let fetched = try await provider.fetchIncomplete()
-            guard gen == generation, connected else { return }
-            items = fetched
+            lists = try provider.calendars()
+            guard scopeConfirmed else { failure = nil; return }
+            if unavailableLists {
+                clearRows()
+                failure = .notFound
+                return
+            }
+            let fetched = try await provider.fetchIncomplete(listIDs: listIDs)
+            guard gen == generation, connected, ticket == fetchID else { return }
+            refreshAccess()
+            guard access.canRead else { return }
+            let ids = try await provider.completedIDs(in: day, listIDs: listIDs)
+            guard gen == generation, connected, ticket == fetchID else { return }
+            refreshAccess()
+            guard access.canRead, day == today else { return }
+            if listIDs != nil {
+                lists = try provider.calendars()
+                guard !unavailableLists else { throw RemindersError.notFound }
+            }
+            let incomplete = fetched.filter { !$0.isDone && !ids.contains($0.id) }
+            let open = Set(incomplete.map(\.id))
+            for id in Array(pending.keys) where !open.contains(id) {
+                pending[id] = nil
+                delayedWrites.removeValue(forKey: id)?.cancel()
+            }
+            let retained = automatic ? items.filter { $0.isDone && ids.contains($0.id) } : []
+            let local = calendar()
+            items = (incomplete + retained).map { $0.localized(in: local) }
+            completed = ids
+            loadedDay = day
             hasLoaded = true
             failure = nil
-            lastUndo = nil
+            if !automatic || !ids.contains(lastUndo ?? "") { lastUndo = nil }
         } catch {
-            guard gen == generation, connected else { return }
+            guard gen == generation, connected, ticket == fetchID else { return }
             refreshAccess()
-            if access.canRead { failure = .failed }
+            if access.canRead {
+                if error as? RemindersError == .notFound {
+                    clearRows()
+                    failure = .notFound
+                } else { failure = .failed }
+            }
         }
     }
 
-    var canWriteBack: Bool { connected && access.canRead && writeBackConsent }
+    var canWriteBack: Bool { connected && scopeConfirmed && access.canRead && writeBackConsent }
 
     func setCompleted(_ id: String, _ done: Bool) {
         guard connected else { return }
         refreshAccess()
         guard access.canRead else { failure = .accessLost; return }
-        guard writeBackConsent else { return }
+        guard canWriteBack, items.contains(where: { $0.id == id }) else { return }
         do {
             try provider.setCompleted(id: id, done)
+            invalidateFetch()
             if let i = items.firstIndex(where: { $0.id == id }) { items[i].isDone = done }
+            if done { completed.insert(id) } else { completed.remove(id) }
             lastUndo = done ? id : nil
             failure = nil
         } catch {
@@ -163,11 +374,39 @@ final class RemindersModel {
         provider.reset()
     }
 
-    private func dropData() { items = []; lastUndo = nil; hasLoaded = false; writeBackConsent = false }
+    private func dropData() {
+        clearRows()
+        lists = []
+        listIDs = nil
+        scopeConfirmed = false
+        writeBackConsent = false
+    }
+
+    private func clearRows() {
+        invalidateFetch()
+        cancelPending()
+        lastUndo = nil
+        items = []
+        completed = []
+        loadedDay = nil
+        hasLoaded = false
+    }
+}
+
+@MainActor
+private final class OfflineReminderProvider: RemindersProviding {
+    func currentAccess() -> RemindersAccess { .full }
+    func requestAccess() async throws -> RemindersAccess { .denied }
+    func calendars() throws -> [ReminderList] { [] }
+    func fetchIncomplete(listIDs: Set<String>?) async throws -> [ReminderItem] { [] }
+    func completedIDs(in day: DateInterval, listIDs: Set<String>?) async throws -> Set<String> { [] }
+    func setCompleted(id: String, _ done: Bool) throws { throw RemindersError.failed }
+    func reset() {}
 }
 
 @MainActor
 final class EventKitRemindersProvider: RemindersProviding {
+    static let changeNotification = Notification.Name.EKEventStoreChanged
     private var store: EKEventStore?
 
     static func map(_ status: EKAuthorizationStatus) -> RemindersAccess {
@@ -192,8 +431,9 @@ final class EventKitRemindersProvider: RemindersProviding {
     func requestAccess() async throws -> RemindersAccess {
         guard currentAccess() == .notDetermined else { return currentAccess() }
         let s = EKEventStore()
-        _ = try await s.requestFullAccessToReminders()
         store = s
+        _ = try await s.requestFullAccessToReminders()
+        guard store === s else { throw RemindersError.accessLost }
         return currentAccess()
     }
 
@@ -205,12 +445,26 @@ final class EventKitRemindersProvider: RemindersProviding {
         return s
     }
 
-    func fetchIncomplete() async throws -> [ReminderItem] {
+    func calendars() throws -> [ReminderList] {
+        try readyStore().calendars(for: .reminder).map {
+            ReminderList(id: $0.calendarIdentifier, title: $0.title, source: $0.source?.title ?? "")
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    private func scope(_ ids: Set<String>?, store: EKEventStore) throws -> [EKCalendar]? {
+        guard let ids else { return nil }
+        let selected = store.calendars(for: .reminder).filter { ids.contains($0.calendarIdentifier) }
+        guard !ids.isEmpty, Set(selected.map(\.calendarIdentifier)) == ids else { throw RemindersError.notFound }
+        return selected
+    }
+
+    func fetchIncomplete(listIDs: Set<String>?) async throws -> [ReminderItem] {
         let s = try readyStore()
-        let predicate = s.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        let predicate = s.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: try scope(listIDs, store: s))
         let epoch = Date(timeIntervalSince1970: 0)
         return await withCheckedContinuation { (cont: CheckedContinuation<[ReminderItem], Never>) in
-            s.fetchReminders(matching: predicate) { reminders in
+            // EventKit may invoke this callback on a background queue. Only send value snapshots back.
+            s.fetchReminders(matching: predicate) { @Sendable reminders in
                 let mapped = (reminders ?? []).map { r in
                     let due = r.dueDateComponents
                     let deadline = ReminderItem.deadline(due)
@@ -220,9 +474,25 @@ final class EventKitRemindersProvider: RemindersProviding {
                                  dueDay: deadline.day,
                                  isDone: r.isCompleted,
                                  priorityLevel: ReminderItem.priority(fromEventKit: r.priority),
-                                 sortStamp: r.creationDate ?? epoch, dueClock: deadline.clock)
+                                 sortStamp: r.creationDate ?? epoch, dueClock: deadline.clock,
+                                 timedDue: due?.hour == nil ? nil : due)
                 }
                 cont.resume(returning: mapped)
+            }
+        }
+    }
+
+    func completedIDs(in day: DateInterval, listIDs: Set<String>?) async throws -> Set<String> {
+        let s = try readyStore()
+        let predicate = s.predicateForCompletedReminders(withCompletionDateStarting: day.start, ending: day.end, calendars: try scope(listIDs, store: s))
+        return try await withCheckedThrowingContinuation { continuation in
+            s.fetchReminders(matching: predicate) { @Sendable rows in
+                guard let rows else { continuation.resume(throwing: RemindersError.failed); return }
+                let ids = rows.compactMap { item -> String? in
+                    guard let date = item.completionDate, date >= day.start, date < day.end else { return nil }
+                    return item.calendarItemIdentifier
+                }
+                continuation.resume(returning: Set(ids))
             }
         }
     }

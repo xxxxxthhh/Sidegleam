@@ -1,6 +1,49 @@
 import AppKit
 import SwiftUI
 
+/// The personal workspace's one set of system clock observers. Wake, a calendar day change, a time-zone change and
+/// reactivation re-read the local day for Tasks (`today`) and the reminder progress (no EventKit call), then ask for one
+/// coalesced reminder refresh. Refreshes run only while visible, connected and not connecting, so a hidden window waits
+/// until it is shown again. Signals missed during sleep are not replayed: wake counts once, like any other signal.
+private struct ClockUpdates: ViewModifier {
+    let model: RemindersModel
+    let visible: Bool
+    @Binding var today: String
+    @State private var revision = 0
+
+    private func schedule() {
+        guard model.automaticRefreshAllowed(visible: visible) else { return }
+        revision &+= 1
+    }
+
+    private func clockChanged() {
+        model.noteClockChange()
+        let day = DayStamp.string(from: .now)
+        if day != today { today = day }
+        schedule()
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: EventKitRemindersProvider.changeNotification)) { _ in schedule() }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                clockChanged()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in clockChanged() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in clockChanged() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in clockChanged() }
+            .onChange(of: visible) { _, shown in
+                if shown { clockChanged() } else { revision = 0 }
+            }
+            .task(id: revision) {
+                guard revision != 0 else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard model.automaticRefreshAllowed(visible: visible), WorkspaceAccess.shared.enabled, !Task.isCancelled else { return }
+                await model.refreshIfConnected()
+            }
+    }
+}
+
 /// What the View > Appearance menu edits: the visible page's own scheme binding and its language.
 struct AppearanceControl {
     let scheme: Binding<ColorScheme?>
@@ -191,6 +234,10 @@ struct PersonalWorkspace: View {
     @State private var refreshID = UUID()
     @State private var manual = false
     @State private var page = SectionID.overview
+    @State private var windowVisible = true
+    @State private var reminders = RemindersModel(provider: EventKitRemindersProvider())
+    /// Local day for Tasks grouping and overdue counts, re-read by `ClockUpdates` on clock signals.
+    @State private var today = DayStamp.string(from: .now)
     @State private var screens = NSScreen.screens
     /// Session-only return display and the window it applies to; never stored.
     @State private var displayReturn = DisplayReturn()
@@ -259,12 +306,19 @@ struct PersonalWorkspace: View {
                 do { try await Task.sleep(for: .seconds(1800)) } catch { return }
             } while automatic && !Task.isCancelled
         }
+        .modifier(ClockUpdates(model: reminders, visible: windowVisible && !isPreview, today: $today))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            if let window = note.object as? NSWindow, window == NSApp.mainWindow {
+                windowVisible = window.occlusionState.contains(.visible)
+            }
+        }
         .onDisappear { stop() }
     }
 
     private func stop() {
         automatic = false
         list.cancel()
+        reminders.disconnect()
         alerts.stopDelivery()
         displayReturn.forget()
     }
@@ -277,7 +331,7 @@ struct PersonalWorkspace: View {
         case .portfolio: PortfolioView(chinese: chinese, positions: list.positions, quotes: list.quotes)
         case .news: NewsView(chinese: chinese)
         case .earnings: EarningsView(chinese: chinese, symbols: list.positions.map(\.symbol))
-        case .tasks: TasksView(chinese: chinese)
+        case .tasks: TasksView(chinese: chinese, reminders: reminders, today: today)
         case .alerts: AlertsView(chinese: chinese, positions: list.positions, quotes: list.quotes).environment(alerts)
         }
     }
