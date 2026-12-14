@@ -267,6 +267,25 @@ struct WatchlistRefreshButton: View {
     }
 }
 
+/// The personal workspace's plain holder for one page's return point (News, Earnings, Research). A plain reference, so
+/// remembering never re-renders the workspace. In memory only, never written to disk. `end()` runs when the Personal
+/// session stops: it forgets the point and rejects late writes from a view mounted under the previous session.
+@MainActor
+final class SessionMemory<Value> {
+    private(set) var point: Value?
+    private(set) var session = 0
+
+    func remember(_ point: Value, session: Int) {
+        guard session == self.session else { return }
+        self.point = point
+    }
+
+    func end() {
+        point = nil
+        session &+= 1
+    }
+}
+
 struct PersonalWorkspace: View {
     @Binding var chinese: Bool
     @Binding var scheme: ColorScheme?

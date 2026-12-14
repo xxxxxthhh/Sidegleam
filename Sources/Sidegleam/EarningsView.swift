@@ -35,7 +35,7 @@ struct EarningsPalette {
     }
 }
 
-private enum EarningsScope: Hashable { case upcoming, reported, all }
+enum EarningsScope: Hashable { case upcoming, reported, all, week }
 
 private struct EarningsNotice: Equatable {
     let en: String
@@ -92,7 +92,7 @@ struct EarningsView: View {
         switch scope {
         case .upcoming: pool.filter(isUpcoming)
         case .reported: Array(pool.filter { !isUpcoming($0) }.reversed())
-        case .all: Array(pool.reversed())
+        case .all, .week: Array(pool.reversed())
         }
     }
 
@@ -309,7 +309,7 @@ struct EarningsView: View {
         switch scope {
         case .upcoming: tr("Upcoming", "待发布") + " \(pool.filter(isUpcoming).count)"
         case .reported: tr("Past", "已过期") + " \(pool.filter { !isUpcoming($0) }.count)"
-        case .all: tr("All", "全部") + " \(pool.count)"
+        case .all, .week: tr("All", "全部") + " \(pool.count)"
         }
     }
 
