@@ -14,15 +14,22 @@ struct PriceChart: View {
     let chinese: Bool
     var currency = "USD"
     var dates: [String] = []
+    var history: MarketHistory? = nil
+    var pinnedDay: String? = nil
+    var style: DailyChartStyle = .line
+    var stale = false
+    /// Markets detail only: day-over-day and period changes of a daily history in the inspected indicator's unit and
+    /// precision. Without it (or without `history`) changes stay percentages; `indicatorChartFormat` only sets price precision.
+    var readout: IndicatorReadout? = nil
 
     var body: some View {
-        let series = PriceChartMath.sanitized(prices)
+        let series = history == nil ? PriceChartMath.sanitized(prices) : prices.filter(\.isFinite)
         Group {
             if compact {
                 PriceChartSparkline(prices: series, tint: tint)
                     .frame(width: 76, height: 30)
             } else {
-                PriceChartFull(prices: series, tint: tint, chinese: chinese, currency: currency, dates: dates)
+                PriceChartFull(prices: series, tint: tint, chinese: chinese, currency: currency, dates: dates, history: history, pinnedDay: pinnedDay, style: style, stale: stale, readout: readout)
                     .frame(maxWidth: .infinity, minHeight: 180, idealHeight: 240, maxHeight: .infinity)
             }
         }
@@ -33,6 +40,7 @@ struct PriceChart: View {
 // MARK: - Compact sparkline
 
 fileprivate struct PriceChartSparkline: View {
+    @Environment(\.marketAppearance) private var appearance
     let prices: [Double]
     let tint: Color
 
@@ -42,7 +50,7 @@ fileprivate struct PriceChartSparkline: View {
             if prices.count >= 2, rect.width > 0, rect.height > 0 {
                 let scale = PriceChartScale(values: prices, padding: 0.06)
                 let points = PriceChartMath.points(prices, scale: scale, rect: rect)
-                PriceChartMath.smoothPath(points)
+                (appearance.look == .terminal ? PriceChartMath.steppedPath(points) : PriceChartMath.smoothPath(points))
                     .stroke(tint, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
             } else {
                 let midY = geo.size.height / 2
@@ -61,16 +69,31 @@ fileprivate struct PriceChartSparkline: View {
 // MARK: - Full interactive chart
 
 fileprivate struct PriceChartFull: View {
+    @Environment(\.indicatorChartFormat) private var indicatorFormat
+    @Environment(\.marketAppearance) private var appearance
     let prices: [Double]
     let tint: Color
     let chinese: Bool
 
     let currency: String
     let dates: [String]
+    let history: MarketHistory?
+    let pinnedDay: String?
+    let style: DailyChartStyle
+    let stale: Bool
+    let readout: IndicatorReadout?
     @State private var hoverIndex: Int?
+    @State private var keyboardDay: String?
+    @FocusState private var focused: Bool
 
     private func amount(_ value: Double) -> String {
-        currency == "USD" ? PriceChartFormat.price(value) : value.formatted(.number.precision(.fractionLength(2...4)))
+        PriceChartFormat.readout(value, currency: currency, format: indicatorFormat)
+    }
+
+    /// Close at `index` against a raw comparison bar from `history` (`previousBar` or `periodBase`); nil without one.
+    private func change(at index: Int, against base: DailyPrice?) -> String? {
+        guard let history, history.bars.indices.contains(index), let base else { return nil }
+        return MinuteInspection.change(history.bars[index].close, base: base.close, readout: readout)
     }
 
     private static let axisWidth: CGFloat = 52
@@ -79,6 +102,7 @@ fileprivate struct PriceChartFull: View {
     private static let xAxisGap: CGFloat = 6
     /// Keeps the endpoint dot and its halo inside the plot.
     private static let endInset: CGFloat = 7
+    private var startInset: CGFloat { style == .candles ? Self.endInset : 0 }
 
     var body: some View {
         GeometryReader { geo in
@@ -92,6 +116,22 @@ fileprivate struct PriceChartFull: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(chinese ? "价格走势图" : "Price chart")
         .accessibilityValue(accessibilitySummary)
+        .focusable(history != nil).focused($focused)
+        .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
+            guard let history, !history.bars.isEmpty else { return .ignored }
+            let hoveredDay = hoverIndex.flatMap { dates.indices.contains($0) ? dates[$0] : nil }
+            keyboardDay = history.step(from: keyboardDay ?? hoveredDay ?? pinnedDay, forward: key.key == .rightArrow)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            guard keyboardDay != nil else { return .ignored }
+            keyboardDay = nil
+            hoverIndex = nil
+            return .handled
+        }
+        .onChange(of: focused) { if !focused { keyboardDay = nil } }
+        .onChange(of: dates) { keyboardDay = nil; hoverIndex = nil }
+        .onChange(of: pinnedDay) { keyboardDay = nil; hoverIndex = nil }
     }
 
     // MARK: Layout
@@ -101,10 +141,12 @@ fileprivate struct PriceChartFull: View {
             width: max(size.width - Self.axisWidth - Self.axisGap, 1),
             height: max(size.height - Self.xAxisHeight - Self.xAxisGap, 1)
         )
-        let drawWidth = max(plotSize.width - Self.endInset, 1)
-        let drawRect = CGRect(x: 0, y: 0, width: drawWidth, height: plotSize.height)
-        let scale = PriceChartScale(values: prices, padding: 0.14)
-        let points = PriceChartMath.points(prices, scale: scale, rect: drawRect)
+        let drawWidth = max(plotSize.width - Self.endInset - startInset, 1)
+        let drawRect = CGRect(x: startInset, y: 0, width: drawWidth, height: plotSize.height)
+        let extras = [history?.high?.value, history?.low?.value, history?.anchor?.close].compactMap { $0 }
+        let scale = PriceChartScale(values: prices + extras, padding: 0.14)
+        let points = prices.count == 1 ? [CGPoint(x: startInset + drawWidth, y: scale.y(prices[0], height: plotSize.height))]
+            : PriceChartMath.points(prices, scale: scale, rect: drawRect)
         let tickResult = PriceChartMath.niceTicks(lo: scale.lo, hi: scale.hi, target: plotSize.height > 260 ? 5 : 4)
         let yTicks = tickResult.ticks.filter {
             let y = scale.y($0, height: plotSize.height)
@@ -112,7 +154,8 @@ fileprivate struct PriceChartFull: View {
         }
         let span = prices.count - 1
         let xTicks = PriceChartMath.xTicks(count: prices.count, width: drawWidth, chinese: chinese)
-        let hovered = hoverIndex.map { min(max($0, 0), prices.count - 1) }
+        let keyboardIndex = keyboardDay.flatMap { dates.firstIndex(of: $0) }
+        let hovered = keyboardIndex ?? hoverIndex.map { min(max($0, 0), prices.count - 1) } ?? pinnedDay.flatMap { dates.firstIndex(of: $0) }
 
         return VStack(alignment: .leading, spacing: Self.xAxisGap) {
             HStack(alignment: .top, spacing: Self.axisGap) {
@@ -133,7 +176,7 @@ fileprivate struct PriceChartFull: View {
         points: [CGPoint], size: CGSize, drawWidth: CGFloat, span: Int,
         scale: PriceChartScale, yTicks: [Double], xTicks: [PriceChartXTick], hovered: Int?
     ) -> some View {
-        let line = PriceChartMath.smoothPath(points)
+        let line = style == .step ? PriceChartMath.steppedPath(points) : PriceChartMath.smoothPath(points)
         let area = PriceChartMath.areaPath(line, points: points, baseline: size.height)
         let topY = points.map(\.y).min() ?? 0
         let gradientStart = UnitPoint(x: 0.5, y: PriceChartMath.clamp(topY / size.height, 0, 1))
@@ -156,44 +199,56 @@ fileprivate struct PriceChartFull: View {
             Path { path in
                 guard span > 0 else { return }
                 for tick in xTicks where tick.daysAgo > 0 && tick.daysAgo < span {
-                    let x = CGFloat(span - tick.daysAgo) / CGFloat(span) * drawWidth
+                    let x = startInset + CGFloat(span - tick.daysAgo) / CGFloat(span) * drawWidth
                     path.move(to: CGPoint(x: x, y: 0))
                     path.addLine(to: CGPoint(x: x, y: height))
                 }
             }
             .stroke(Color.primary.opacity(0.045), style: StrokeStyle(lineWidth: 0.6, dash: [2, 4]))
 
-            // Layered area fill: concentrated near the line, fading to clear.
-            area.fill(
-                LinearGradient(
-                    stops: [
-                        .init(color: tint.opacity(0.24), location: 0),
-                        .init(color: tint.opacity(0.10), location: 0.45),
-                        .init(color: tint.opacity(0.0), location: 1),
-                    ],
-                    startPoint: gradientStart,
-                    endPoint: .bottom
+            if style == .candles, let history {
+                candles(history, points: points, scale: scale, size: size)
+            } else if appearance.look != .standard {
+                line.stroke(tint, lineWidth: 1.25)
+            } else {
+                // Layered area fill: concentrated near the line, fading to clear.
+                area.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: tint.opacity(0.24), location: 0),
+                            .init(color: tint.opacity(0.10), location: 0.45),
+                            .init(color: tint.opacity(0.0), location: 1),
+                        ],
+                        startPoint: gradientStart,
+                        endPoint: .bottom
+                    )
                 )
-            )
 
-            // Soft glow under the line.
-            line
-                .stroke(tint.opacity(0.22), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                .blur(radius: 4)
+                // Soft glow under the line.
+                line
+                    .stroke(tint.opacity(0.22), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    .blur(radius: 4)
 
-            // Fine crisp line.
-            line.stroke(
-                LinearGradient(colors: [tint.opacity(0.62), tint], startPoint: .leading, endPoint: .trailing),
-                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
-            )
-
-            // Endpoint dot.
-            ZStack {
-                Circle().fill(tint.opacity(0.20)).frame(width: 13, height: 13)
-                Circle().fill(tint).frame(width: 6, height: 6)
+                // Fine crisp line.
+                line.stroke(
+                    LinearGradient(colors: [tint.opacity(0.62), tint], startPoint: .leading, endPoint: .trailing),
+                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+                )
             }
-            .position(last)
-            .opacity(hovered == nil ? 1 : 0.35)
+
+            if let history {
+                annotations(history, points: points, scale: scale, size: size)
+            }
+
+            if style != .candles {
+                // Endpoint dot.
+                ZStack {
+                    Circle().fill(tint.opacity(0.20)).frame(width: 13, height: 13)
+                    Circle().fill(tint).frame(width: 6, height: 6)
+                }
+                .position(last)
+                .opacity(hovered == nil ? 1 : 0.35)
+            }
 
             if let index = hovered, index < points.count {
                 let point = points[index]
@@ -224,7 +279,8 @@ fileprivate struct PriceChartFull: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let location):
-                let index = PriceChartMath.index(forX: location.x, count: count, width: drawWidth)
+                let index = PriceChartMath.index(forX: location.x - startInset, count: count, width: drawWidth)
+                keyboardDay = nil
                 if index != hoverIndex { hoverIndex = index }
             case .ended:
                 hoverIndex = nil
@@ -233,10 +289,71 @@ fileprivate struct PriceChartFull: View {
         .clipped()
     }
 
+    private func candles(_ history: MarketHistory, points: [CGPoint], scale: PriceChartScale, size: CGSize) -> some View {
+        Canvas { context, _ in
+            let width = max(1, min(11, 0.76 * size.width / CGFloat(max(points.count, 1))))
+            for (bar, point) in zip(history.bars, points) {
+                guard let open = bar.candleOpen, let high = bar.high, let low = bar.low else { continue }
+                let color: Color = stale ? .secondary : appearance.chart(bar.close - open)
+                let x = point.x
+                var wick = Path()
+                wick.move(to: CGPoint(x: x, y: scale.y(high, height: size.height)))
+                wick.addLine(to: CGPoint(x: x, y: scale.y(low, height: size.height)))
+                context.stroke(wick, with: .color(color), lineWidth: 0.85)
+                let y = scale.y(open, height: size.height)
+                let body = CGRect(x: x - width / 2, y: min(y, point.y), width: width, height: max(1, abs(y - point.y)))
+                if (appearance.differentiate || appearance.look == .minimal) && bar.close > open && !stale {
+                    context.stroke(Path(body), with: .color(color), lineWidth: 0.85)
+                } else {
+                    context.fill(Path(body), with: .color(color))
+                }
+            }
+        }.frame(width: size.width, height: size.height)
+    }
+
+    @ViewBuilder private func annotations(_ history: MarketHistory, points: [CGPoint], scale: PriceChartScale, size: CGSize) -> some View {
+        if let cost = history.cost?.line {
+            let y = scale.y(cost, height: size.height)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+            }.stroke(Color.indigo, style: StrokeStyle(lineWidth: 1.3, dash: [8, 3]))
+            Text((chinese ? "成本 " : "Cost ") + cost.formatted(.number.precision(.significantDigits(1...7))))
+                .font(.caption.monospacedDigit().weight(.medium))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(.regularMaterial, in: .rect(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.indigo.opacity(0.85)))
+                .fixedSize()
+                .alignmentGuide(.leading) { d in -max(0, size.width - d.width - 4) }
+                .alignmentGuide(.top) { d in -(y < d.height + 4 ? y + 2 : y - d.height - 2) }
+        }
+        if let base = history.anchor {
+            let y = scale.y(base.close, height: size.height)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+            }.stroke(Color.orange.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        }
+        ForEach([true, false], id: \.self) { upper in
+            if let extreme = upper ? history.high : history.low,
+               let i = dates.firstIndex(of: extreme.day), points.indices.contains(i) {
+                let point = points[i]
+                let y = scale.y(extreme.value, height: size.height)
+                let color = appearance.signed(upper ? 1 : -1)
+                Path { path in
+                    path.move(to: point)
+                    path.addLine(to: CGPoint(x: point.x, y: y))
+                }.stroke(color, lineWidth: 1)
+                Circle().fill(color).frame(width: 7, height: 7)
+                    .position(x: max(4, point.x), y: y)
+            }
+        }
+    }
+
     private func tooltip(index: Int, point: CGPoint, size: CGSize) -> some View {
         let value = prices[index]
         let first = prices[0]
-        let change: Double? = first != 0 ? (value / first - 1) * 100 : nil
+        let periodText: String? = if let history { change(at: index, against: history.periodBase) } else { first != 0 ? PriceChartFormat.percent((value / first - 1) * 100) : nil }
         let placeBottom = point.y < size.height * 0.42
         let width = size.width
         let height = size.height
@@ -247,10 +364,24 @@ fileprivate struct PriceChartFull: View {
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
+            if let history, history.bars.indices.contains(index), history.bars[index].hasRange,
+               let high = history.bars[index].high, let low = history.bars[index].low {
+                if let open = history.bars[index].candleOpen {
+                    Text((chinese ? "开 " : "O ") + amount(open) + (chinese ? "  收 " : "  C ") + amount(value))
+                        .font(.caption.monospacedDigit())
+                }
+                Text((chinese ? "高 " : "H ") + amount(high) + (chinese ? "  低 " : "  L ") + amount(low))
+                    .font(.caption.monospacedDigit())
+            }
+            if let prior = history?.previousBar(at: index), let text = change(at: index, against: prior) {
+                Text((chinese ? "较 " : "vs ") + prior.day + "  " + text)
+                    .font(.caption.monospacedDigit())
+            }
             HStack(spacing: 5) {
                 Text(dayText)
-                if let change {
-                    Text(PriceChartFormat.percent(change)).monospacedDigit()
+                if let periodText {
+                    let label = history?.period == .ytd ? (chinese ? "年内 " : "YTD ") : (chinese ? "区间 " : "Period ")
+                    Text(label + periodText).monospacedDigit()
                 }
             }
             .font(.system(size: 10, weight: .medium))
@@ -325,7 +456,7 @@ fileprivate struct PriceChartFull: View {
             // Anchor absolute tick offsets even when the first tick is inset.
             Color.clear
             ForEach(ticks) { tick in
-                let x = span > 0 ? CGFloat(span - tick.daysAgo) / CGFloat(span) * drawWidth : drawWidth
+                let x = startInset + (span > 0 ? CGFloat(span - tick.daysAgo) / CGFloat(span) * drawWidth : drawWidth)
                 Text(dates.count == prices.count ? String(dates[span - tick.daysAgo].suffix(5)) : tick.label)
                     .font(.system(size: 10))
                     .foregroundStyle(Color.primary.opacity(0.65))
@@ -365,7 +496,10 @@ fileprivate struct PriceChartFull: View {
             return chinese ? "暂无价格数据" : "No price data"
         }
         var text = amount(last)
-        if first != 0 {
+        if let cost = history?.cost?.line { text += (chinese ? "，成本 " : ", cost ") + PriceChartFormat.readout(cost, currency: currency, format: nil) }
+        if let history {
+            if let value = change(at: prices.count - 1, against: history.periodBase) { text += ", " + value }
+        } else if first != 0 {
             text += ", " + PriceChartFormat.percent((last / first - 1) * 100)
         }
         return text
@@ -435,6 +569,18 @@ fileprivate enum PriceChartMath {
         guard count > 1, width > 0 else { return 0 }
         let t = clamp(x / width, 0, 1)
         return Int((t * CGFloat(count - 1)).rounded())
+    }
+
+    static func steppedPath(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard var last = points.first else { return path }
+        path.move(to: last)
+        for point in points.dropFirst() {
+            path.addLine(to: CGPoint(x: point.x, y: last.y))
+            path.addLine(to: point)
+            last = point
+        }
+        return path
     }
 
     /// Monotone cubic (Fritsch–Carlson) interpolation: smooth, never overshoots
@@ -547,7 +693,15 @@ fileprivate enum PriceChartMath {
 
 // MARK: - Formatting (USD)
 
-fileprivate enum PriceChartFormat {
+enum PriceChartFormat {
+    static func readout(_ value: Double, currency: String, format: IndicatorFormat?) -> String {
+        if currency == "USD" {
+            guard let format else { return price(value) }
+            return usd(value, digits: min(8, max(0, format.decimals)))
+        }
+        return format?.priceText(value) ?? value.formatted(.number.precision(.fractionLength(2...4)))
+    }
+
     static let usLocale = Locale(identifier: "en_US")
 
     static func usd(_ value: Double, digits: Int) -> String {

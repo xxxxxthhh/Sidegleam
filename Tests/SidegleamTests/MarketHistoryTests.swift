@@ -53,6 +53,19 @@ struct MarketHistoryTests {
         #expect(MarketHistory(series([]), period: .month, now: q.fetchedAt).step(from: nil, forward: false) == nil)
     }
 
+    @MainActor @Test func syntheticEquitiesSkipExchangeHolidays() throws {
+        let watch = try Watchlist.synthetic()
+        let sample = try #require(watch.quotes["AAPL"])
+        let calendar = try #require(MarketCalendar(sample))
+        let chart = MarketHistory(sample, period: .ytd, now: sample.fetchedAt)
+        #expect(chart.anchor?.day == "2025-12-31")
+        #expect(chart.bars.first?.day == "2026-01-02")
+        #expect(chart.bars.allSatisfy { bar in
+            guard let day = ISO8601DateFormatter().date(from: bar.day + "T17:00:00Z") else { return false }
+            return calendar.hours(on: day) != nil
+        })
+    }
+
     @Test func exchangeMidnightAndPriorCloseAreIndependent() throws {
         let bars = [DailyPrice(day: "2025-12-31", close: 80), DailyPrice(day: "2026-01-02", close: 100)]
         let q = series(bars)
@@ -117,6 +130,15 @@ struct MarketHistoryTests {
         #expect(long.resolvedStyle(.candles) == .line)
         #expect(long.resolvedStyle(.step) == .step)
         #expect(long.bars.count == 2)
+    }
+
+    @MainActor @Test func sampleSupportsCandleAndStepLayouts() throws {
+        let list = try Watchlist.synthetic()
+        let quote = try #require(list.quotes["NVDA"])
+        let chart = MarketHistory(quote, period: .halfYear, now: quote.fetchedAt)
+        #expect(chart.resolvedStyle(.candles) == .candles)
+        #expect(chart.bars.contains { ($0.open ?? 0) > $0.close })
+        #expect(chart.bars.contains { ($0.open ?? .infinity) < $0.close })
     }
 
     @Test func dailyProviderAcceptsNumbersAndDropsContradictoryRanges() async throws {
