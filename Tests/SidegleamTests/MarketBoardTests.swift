@@ -3,6 +3,39 @@ import Testing
 @testable import Sidegleam
 
 struct MarketBoardTests {
+    @MainActor @Test func openingDatesRoundTripAndChangeOnlyHoldingYTD() throws {
+        let json = #"[{"symbol":"ABC","shares":2,"cost":90,"since":"2026-01-02"},{"symbol":"BAD","shares":1,"since":"2026-02-29"},{"symbol":"TYPE","shares":2,"since":4},{"symbol":"OLD","shares":1}]"#
+        let review = try PositionImport(Data(json.utf8))
+        let positions = review.plan(existing: []).additions
+        #expect(positions.map(\.symbol) == ["ABC", "OLD"])
+        #expect(positions.first?.since == "2026-01-02" && positions.last?.since == nil)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let list = Watchlist(file: file, key: { nil })
+        try list.replace(positions)
+        let restored = Watchlist(file: file, key: { nil })
+        #expect(restored.positions == positions)
+        let exported = try JSONEncoder().encode(restored.positions)
+        let decoded = try PositionFile.preview(exported)
+        #expect(decoded == positions)
+        let history = quote("ABC")
+        func contribution(_ day: String?, cost: Double? = 90) -> MarketBoard.Contribution? {
+            let p = Position(symbol: "ABC", shares: 2, cost: cost, since: day)
+            return MarketBoard([p], quotes: ["ABC": history], ticks: [:], basis: .year, now: now).segments.first?.items.first
+        }
+        #expect(contribution("2026-01-02")?.year == 20)
+        #expect(contribution("2026-01-02")?.day == 10)
+        #expect(contribution("2025-12-31")?.year == 40)
+        #expect(contribution("2026-01-02", cost: nil)?.year == 40)
+        #expect(contribution("2026-01-06")?.year == nil)
+        #expect(contribution("2026-12-31")?.year == nil)
+        let demo = try Watchlist.syntheticYearContributions(withEntry: true)
+        let time = try #require(demo.ticks["DOWN"]?.timestamp)
+        let board = MarketBoard(demo.positions, quotes: demo.quotes, ticks: demo.ticks, basis: .year, now: time)
+        let short = try #require(board.segments.first?.items.first { $0.id == "DOWN" })
+        #expect(short.year == -2 && short.day == 4 && short.entryDay == "2026-01-02")
+    }
+
     @MainActor @Test func firstOvernightPriceHonorsExchangeEntryDateAcrossMidnight() throws {
         let model = try Watchlist.syntheticYearOpening()
         let before = try Date("2026-01-02T04:55:00Z", strategy: .iso8601)
@@ -91,6 +124,113 @@ struct MarketBoardTests {
         #expect(mark(close + 59, close + 60)?.base(.day) == nil)
         #expect(mark(close + 60, close + 60)?.base(.day) == 100)
         #expect(mark(close + 60, close + 86400)?.base(.day) == nil)
+    }
+
+    @Test func excludedCoverageSeparatesGroupAndPortfolioWithoutCountingWatches() throws {
+        let visible = [Position(symbol: "A", shares: 2), Position(symbol: "SHORT", shares: -1)]
+        let all = visible + [Position(symbol: "WATCH", shares: 0), Position(symbol: "BAD", shares: 2),
+                             Position(symbol: "OTHER", shares: 1), Position(symbol: "OK", shares: 1)]
+        let quotes = ["A": quote("A"), "BAD": quote("BAD", ""), "OK": quote("OK", "EUR")]
+        let board = MarketBoard(visible, quotes: quotes, ticks: [:], basis: .year, now: now)
+        #expect(board.excludedSymbols == ["SHORT"])
+        #expect(board.allExcluded(in: all, visible: visible, quotes: quotes, ticks: [:]) == ["SHORT", "BAD", "OTHER"])
+        #expect(board.segments.map(\.id) == ["USD"])
+        let priced = Array(visible.prefix(1))
+        let only = MarketBoard(priced, quotes: quotes, ticks: [:], basis: .day, now: now)
+        #expect(only.missing == 0)
+        #expect(only.allExcluded(in: all, visible: priced, quotes: quotes, ticks: [:]).count == 3)
+    }
+
+    @Test func benchmarkOmissionsSeparatePortfolioGapsAndRestoreOriginalDates() throws {
+        let positions = [Position(symbol: "A", shares: 1), Position(symbol: "B", shares: 1), Position(symbol: "REF", shares: 0)]
+        func history(_ symbol: String, _ days: [Int]) -> QuoteHistory {
+            QuoteHistory(symbol: symbol, currency: "USD", timezone: "America/New_York",
+                         bars: days.map { DailyPrice(day: "2026-01-0" + String($0), close: Double(100 + $0)) }, fetchedAt: now)
+        }
+        func simulate(_ ref: [Int]?) throws -> PortfolioAnalysis.Simulation {
+            let quotes = ["A": history("A", [1,2,3,4,5,6]), "B": history("B", [1,2,3,4,6]), "REF": history("REF", ref ?? [])]
+            let analysis = PortfolioAnalysis(positions: positions, quotes: quotes, period: .all, benchmarkSymbol: ref == nil ? nil : "REF")
+            let segment = try #require(analysis.segments.first)
+            guard case .available(let series) = segment.history else { throw PositionFile.Issue.invalid }
+            return series
+        }
+        let comparison = try simulate([2,4,5])
+        let coverage = try #require(comparison.comparisonCoverage)
+        #expect(coverage.first == "2026-01-01" && coverage.last == "2026-01-06")
+        #expect(coverage.omitted == 3 && comparison.omittedDays == 4)
+        #expect(comparison.points.map(\.day) == ["2026-01-02", "2026-01-04"])
+        let solo = try simulate(nil)
+        #expect(solo.comparisonCoverage == nil && solo.omittedDays == 1)
+        #expect(solo.points.count == 5 && solo.returnPercent > comparison.returnPercent)
+        let fallback = try simulate([2])
+        #expect(fallback.comparisonCoverage == nil && fallback.returnPercent == solo.returnPercent)
+        let interior = try simulate([1,3,4,6])
+        #expect(interior.comparisonCoverage?.omitted == 1 && interior.returnPercent == solo.returnPercent)
+    }
+
+    @Test func navInspectionUsesRecordedDatesAndSignedPercentagePoints() throws {
+        typealias NAV = PortfolioAnalysis.Simulation
+        let start = now
+        let first = NAV.Point(day: "2026-01-06", date: start, index: 100, benchmarkIndex: 100)
+        let last = NAV.Point(day: "2026-01-10", date: start + 345600, index: 98, benchmarkIndex: 105)
+        let series = NAV(points: [first, last], contributions: [:], benchmarkIssue: nil, candidateDays: 5)
+        #expect(series.nearest(to: start + 172800)?.day == first.day)
+        #expect(series.nearest(to: start + 172801)?.day == last.day)
+        #expect(series.step(from: nil, forward: true) == first.day)
+        #expect(series.step(from: nil, forward: false) == last.day)
+        #expect(series.step(from: first.day, forward: true) == last.day)
+        #expect(series.step(from: last.day, forward: false) == first.day)
+        #expect(series.step(from: last.day, forward: true) == last.day)
+        #expect(series.step(from: first.day, forward: false) == first.day)
+        #expect(last.returnPercent == -2 && last.benchmarkReturnPercent == 5)
+        #expect(last.excessPercentagePoints == -7)
+        let solo = NAV.Point(day: first.day, date: start, index: 120, benchmarkIndex: nil)
+        #expect(solo.benchmarkReturnPercent == nil && solo.excessPercentagePoints == nil)
+    }
+
+    @Test func automaticBenchmarkRequiresExactCachedGroupIndexAndRespectsOptOut() {
+        typealias Choice = PortfolioAnalysis.ContributionBenchmark
+        for (currency, symbol, zone) in [("USD", "^GSPC", "America/New_York"), ("HKD", "^HSI", "Asia/Hong_Kong"),
+                                         ("JPY", "^N225", "Asia/Tokyo"), ("KRW", "^KS11", "Asia/Seoul"),
+                                         ("TWD", "^TWII", "Asia/Taipei"), ("CNY", "^000001.SS", "Asia/Shanghai")] {
+            let positions = [Position(symbol: symbol, shares: 0), Position(symbol: "OTHER", shares: 1)]
+            func cache(_ type: String, _ timezone: String, _ unit: String) -> [String: QuoteHistory] {
+                [symbol: QuoteHistory(symbol: symbol, currency: unit, timezone: timezone,
+                                      bars: quote(symbol).bars, fetchedAt: now, instrumentType: type),
+                 "OTHER": quote("OTHER", currency)]
+            }
+            let quotes = cache("Index", zone, currency)
+            #expect(Choice.automatic.resolve(currency: currency, positions: positions, quotes: quotes) == symbol)
+            #expect(Choice.disabled.resolve(currency: currency, positions: positions, quotes: quotes) == nil)
+            #expect(Choice.selected("OTHER").resolve(currency: currency, positions: positions, quotes: quotes) == "OTHER")
+            #expect(Choice.selected("GONE").resolve(currency: currency, positions: positions, quotes: quotes) == nil)
+            #expect(Choice.automatic.resolve(currency: currency, positions: [], quotes: quotes) == nil)
+            for invalid in [cache("Stock", zone, currency), cache("Index", "UTC", currency), cache("Index", zone, "CAD")] {
+                #expect(Choice.automatic.resolve(currency: currency, positions: positions, quotes: invalid) == nil)
+            }
+        }
+    }
+
+    @Test func contributionChartLimitsHoldingsAndBenchmarkToGroupCurrency() throws {
+        let group = [Position(symbol: "USD1", shares: 2), Position(symbol: "USD2", shares: -1),
+                     Position(symbol: "CAD", shares: 1), Position(symbol: "INDEX", shares: 0),
+                     Position(symbol: "FOREIGN", shares: 0), Position(symbol: "MISSING", shares: 3)]
+        let sparse = QuoteHistory(symbol: "USD2", currency: "USD", timezone: "America/New_York",
+                                  bars: [DailyPrice(day: "2025-12-31", close: 80), DailyPrice(day: "2026-01-05", close: 100)], fetchedAt: now)
+        let quotes = ["USD1": quote("USD1"), "USD2": sparse, "INDEX": quote("INDEX"),
+                      "CAD": quote("CAD", "CAD"), "FOREIGN": quote("FOREIGN", "CAD"), "OUTSIDE": quote("OUTSIDE")]
+        let board = MarketBoard(group, quotes: quotes, ticks: [:], basis: .day, now: now)
+        let usd = try #require(board.segments.first { $0.id == "USD" })
+        let scoped = PortfolioAnalysis.contributionPositions(usd, from: group, quotes: quotes)
+        #expect(scoped.map(\.symbol) == ["USD1", "USD2", "INDEX"])
+        let analysis = PortfolioAnalysis(positions: scoped, quotes: quotes, period: .all, benchmarkSymbol: "INDEX")
+        let segment = try #require(analysis.segments.first)
+        #expect(segment.holdings.count == 2)
+        guard case .available(let simulation) = segment.history else { Issue.record("Expected shared closes"); return }
+        #expect(simulation.points.map(\.day) == ["2025-12-31", "2026-01-05"])
+        #expect(simulation.omittedDays == 1)
+        #expect(simulation.returnPercent == 25)
+        #expect(simulation.benchmarkReturnPercent == 25)
     }
 
     @Test func dailyImpactOrderAndCoverageStayIndependentOfSelectedBasis() throws {

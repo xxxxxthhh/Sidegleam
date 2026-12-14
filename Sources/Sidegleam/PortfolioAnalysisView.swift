@@ -158,10 +158,19 @@ struct PortfolioView: View {
                 Text(dateRange(simulation.points.first?.day, simulation.points.last?.day) + "  ·  " + tr("Initial index 100", "初始指数 100"))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 chart(simulation)
+            case .noNetPositions:
+                chartUnavailable(tr("No net holdings in this currency.", "该币种没有净持仓。"))
+            case .missingHistory(let symbols):
+                let listed = symbols.joined(separator: ", ")
+                chartUnavailable(tr("Missing valid daily closes for \(listed).", "缺少 \(listed) 的有效日收盘价。"))
             case .insufficientDates:
-                chartUnavailable(tr("At least two shared trading dates are needed.", "至少需要两个共有交易日。"))
+                chartUnavailable(tr("At least two shared trading dates are needed in this period.", "所选区间至少需要两个共有交易日。"))
+            case .missingYearBase:
+                chartUnavailable(tr("Year to date needs a shared close before the latest data year.", "计算年初至今收益需要最近数据年份之前的共有收盘价。"))
             case .nonPositiveBase:
                 chartUnavailable(tr("Starting net value must be positive.", "起始净市值必须大于零。"))
+            case .nonPositiveValue(let day):
+                chartUnavailable(tr("Net value was nonpositive on \(day).", "\(day) 的净市值不大于零。"))
             case .invalidValue:
                 chartUnavailable(tr("Some values are outside the calculation range.", "部分数值超出可计算范围。"))
             }

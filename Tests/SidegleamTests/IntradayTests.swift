@@ -361,6 +361,24 @@ struct IntradayTests {
         #expect(throws: MarketFailure.invalidData) { try TickSource.alpaca(.boats).decode(data, response: response(), history: stock("MSFT"), now: now) }
     }
 
+    @Test func intradayEstimateChangesValuationButNeverHistoricalNAV() throws {
+        let now = instant("2026-12-14T15:31:00Z")
+        let quote = try TickSource.minute.decode(minute("2026-12-14 15:30:00"), response: response(), history: stock(), now: now)
+        func segment(at time: Date) throws -> PortfolioAnalysis.Segment {
+            try #require(PortfolioAnalysis(positions: [Position(symbol: "AAPL", shares: 2, cost: 99)], quotes: ["AAPL": stock()],
+                                            period: .all, benchmarkSymbol: nil, ticks: ["AAPL": quote], now: time).segments.first)
+        }
+        let current = try segment(at: now)
+        let expired = try segment(at: now + 1201)
+        #expect(current.netValue == 206)
+        #expect(current.gain == 8)
+        #expect(expired.netValue == 200)
+        guard case .available(let a) = current.history, case .available(let b) = expired.history else {
+            Issue.record("expected daily simulation"); return
+        }
+        #expect(a.returnPercent == b.returnPercent)
+    }
+
     @Test func manualSelectionExpiresAfterThirtyMinutesUnlessExtended() {
         var mode = MarketSelection()
         let markets = [stock(), stock("HK", zone: "Asia/Hong_Kong")]

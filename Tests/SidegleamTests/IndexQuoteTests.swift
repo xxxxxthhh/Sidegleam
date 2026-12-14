@@ -60,4 +60,26 @@ import Testing
             #expect(throws: PositionFile.Issue.invalid) { try PositionFile.validated([bad]) }
         }
     }
+
+    @Test func benchmarkReturnsNeverAddPointsToPortfolioValue() async throws {
+        let index = try await MarketData.fetch(symbol: code, apiKey: "fixture", client: feed("Index"))
+        let stock = QuoteHistory(symbol: "ABC", currency: "USD", timezone: index.timezone,
+                                 bars: index.bars.map { DailyPrice(day: $0.day, close: 50) }, fetchedAt: now)
+        let values = [Position(symbol: code, shares: 0), Position(symbol: "ABC", shares: 2)]
+        let quotes = [code: index, "ABC": stock]
+        #expect(MarketSelection.representatives(values, quotes).map(\.symbol) == ["ABC"])
+        for source in [TickSource.minute, .extended, .alpaca(.overnight)] {
+            #expect(throws: MarketFailure.invalidData) { try source.request(code, key: "fixture", credentials: nil) }
+        }
+        let portfolio = PortfolioAnalysis(positions: values, quotes: quotes, period: .all, benchmarkSymbol: code)
+        let segment = try #require(portfolio.segments.first)
+        #expect(segment.netValue == 100)
+        guard case let .available(simulation) = segment.history else { Issue.record("Missing simulation"); return }
+        #expect(simulation.benchmarkReturnPercent == 5)
+        let old = QuoteHistory(symbol: "OLD", currency: "USD", timezone: index.timezone, bars: index.bars,
+                               fetchedAt: now, instrumentType: "Index")
+        let bad = [Position(symbol: "OLD", shares: 3)]
+        #expect(PortfolioAnalysis.snapshot(positions: bad, quotes: ["OLD": old]).segments.isEmpty)
+        #expect(PortfolioAnalysis(positions: bad, quotes: ["OLD": old]).segments.isEmpty)
+    }
 }

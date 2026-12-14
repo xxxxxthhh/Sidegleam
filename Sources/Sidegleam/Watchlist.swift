@@ -917,6 +917,34 @@ final class Watchlist {
         }
     }
 
+    /// One reviewed index only. The caller owns the temporary series.
+    func loadBenchmark(currency: String, reviewed: String, allowed: () -> Bool) async throws -> QuoteHistory {
+        guard allowed(), !isRefreshing, !damaged, !Task.isCancelled,
+              let index = PortfolioAnalysis.ContributionBenchmark.marketIndex(currency),
+              reviewed == index.symbol else { throw CancellationError() }
+        if let until = retryAfter, until > clock() { throw MarketFailure.rateLimited(until.timeIntervalSince(clock())) }
+        guard let secret = try key(), !secret.isEmpty else { throw MarketFailure.unauthorized }
+        guard allowed(), !Task.isCancelled else { throw CancellationError() }
+        let id = UUID()
+        current = id
+        isRefreshing = true
+        defer { if current == id { cancel() } }
+        recordRequest()
+        do {
+            let q = try await MarketData.fetch(symbol: reviewed, apiKey: secret, client: client, clock: clock)
+            guard current == id, allowed(), !Task.isCancelled else { throw CancellationError() }
+            guard q.symbol == reviewed, q.currency == currency, q.timezone == index.zone,
+                  QuoteHistory.indexType(q.instrumentType), q.bars.count >= 2 else { throw MarketFailure.invalidData }
+            return q
+        } catch MarketFailure.rateLimited(let delay) {
+            guard current == id, allowed(), !Task.isCancelled else { throw CancellationError() }
+            var next = archive
+            next.retryAfter = clock() + max(60, delay)
+            do { try persist(next) } catch { status = .diskError; throw error }
+            throw MarketFailure.rateLimited(delay)
+        }
+    }
+
     func dailyRetryAfter(_ symbol: String, at now: Date) -> Date? {
         let until = max(backoff[symbol] ?? .distantPast, retryAfter ?? .distantPast)
         return until > now ? until : nil
