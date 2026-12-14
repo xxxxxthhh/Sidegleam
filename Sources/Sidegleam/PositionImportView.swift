@@ -47,6 +47,13 @@ struct PositionImportView: View {
         }
     }
 
+    /// Placeholder format for an empty provider field, by row kind only. It never names or infers an exchange.
+    private func codeFormat(_ row: PositionImport.Row) -> String {
+        if row.group == .crypto || row.original.hasSuffix("-USD") || row.original.hasSuffix("=X") { return t("BASE/QUOTE", "基础/计价") }
+        if row.original.hasPrefix("^") { return t("^Index[:EXCHANGE]", "^指数[:交易所]") }
+        return t("Ticker[:EXCHANGE]", "代码[:交易所]")
+    }
+
     var body: some View {
         let plan = review.plan(existing: existing, pinned: pinned)
         VStack(alignment: .leading, spacing: 12) {
@@ -91,7 +98,7 @@ struct PositionImportView: View {
                     if row.review && !row.invalid && status != .future {
                         TextField(t("Provider symbol", "数据源代码"), text: Binding(get: { row.target }, set: {
                             row.target = String($0.prefix(PositionImport.codeLimit)); row.selected = false
-                        })).frame(width: 156)
+                        }), prompt: Text(codeFormat(row))).frame(width: 156)
                     } else { Color.clear.frame(width: 156, height: 1) }
                     Text(row.invalid ? "—" : status == .pinWithAddition ? t("Units from holding", "数量随持仓")
                          : row.watchOnly || row.suggested || row.group == .macro ? t("Watch only", "仅关注") : row.shares.formatted() + " @ " + (row.cost?.formatted() ?? "—"))
