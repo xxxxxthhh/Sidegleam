@@ -61,7 +61,8 @@ struct MarketDataTests {
 
     @Test func mapsProviderAndTransportFailures() async {
         await expectFailure(.unauthorized, client: stub(status: 401))
-        await expectFailure(.unauthorized, client: stub(status: 403))
+        await expectFailure(.restricted, client: stub(status: 403))
+        await expectFailure(.rateLimited(86_400), client: stub(status: 429, headers: ["Retry-After": "4000000000"]))
         await expectFailure(.invalidData, client: stub(status: 404))
         await expectFailure(.unavailable, client: stub(status: 503))
         await expectFailure(.unavailable, client: stub(status: 302))

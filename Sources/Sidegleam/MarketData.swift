@@ -4,18 +4,25 @@ import Foundation
 enum MarketFailure: Error, Equatable {
     case rateLimited(TimeInterval)
     case unauthorized
+    case restricted
     case unavailable
     case invalidData
 }
 
 enum MarketData {
-    static func fetch(symbol: String, apiKey: String, client: WebClient = .live) async throws -> QuoteHistory {
+    static func fetch(symbol: String, apiKey: String, client: WebClient = .live,
+                      clock: @MainActor @Sendable () -> Date = { Date() }) async throws -> QuoteHistory {
         let symbol = symbol.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = symbol.split(separator: ":", omittingEmptySubsequences: false)
-        guard (1...2).contains(parts.count), parts.allSatisfy(isSymbolComponent) else {
+        let pair = CurrencyPair(symbol.uppercased())
+        guard pair != nil || ((1...2).contains(parts.count) && parts.allSatisfy(isSymbolComponent)) else {
             throw MarketFailure.invalidData
         }
-        let ticker = parts[0].uppercased()
+        let index = symbol.hasPrefix("^")
+        let ticker = (index ? parts[0].dropFirst() : parts[0]).uppercased()
+        guard !ticker.isEmpty, !ticker.contains("^"), !parts.dropFirst().contains(where: { $0.contains("^") }) else {
+            throw MarketFailure.invalidData
+        }
         let exchange = parts.count == 2 ? parts[1].uppercased() : nil
         let normalizedSymbol = parts.map { $0.uppercased() }.joined(separator: ":")
 
@@ -31,8 +38,8 @@ enum MarketData {
             URLQueryItem(name: "symbol", value: ticker),
             URLQueryItem(name: "interval", value: "1day"),
             URLQueryItem(name: "outputsize", value: "500"),
-            URLQueryItem(name: "adjust", value: "splits"),
         ]
+        if pair == nil && !index { query.append(URLQueryItem(name: "adjust", value: "splits")) }
         if let exchange {
             query.append(URLQueryItem(name: "exchange", value: exchange))
         }
@@ -56,7 +63,7 @@ enum MarketData {
             throw MarketFailure.unavailable
         }
         try Task.checkCancellation()
-        let fetchedAt = Date()
+        let fetchedAt = await clock()
         guard (200...299).contains(response.statusCode) else {
             throw failure(for: response.statusCode, response: response, at: fetchedAt)
         }
@@ -67,12 +74,30 @@ enum MarketData {
         }
         guard let series = try? decoder.decode(ProviderSeries.self, from: data), series.status == "ok",
               series.meta.symbol.uppercased() == ticker,
+              QuoteHistory.indexType(series.meta.type) == index,
               exchange == nil || series.meta.exchange?.uppercased() == exchange,
-              let timezone = TimeZone(identifier: series.meta.exchangeTimezone),
+              let zoneID = series.meta.exchangeTimezone ?? (pair == nil ? nil : "UTC"),
+              let timezone = TimeZone(identifier: zoneID),
               (1...500).contains(series.values.count) else {
             throw MarketFailure.invalidData
         }
-        let currency = series.meta.currency
+        let currency: String
+        if let pair {
+            // Some responses use descriptive names here. Reject conflicting three-letter codes.
+            func agrees(_ field: String?, with code: String) -> Bool {
+                guard let field, field.utf8.count == 3, field.utf8.allSatisfy({ (65...90).contains($0) }) else { return true }
+                return field == code
+            }
+            guard agrees(series.meta.baseCode, with: pair.base), agrees(series.meta.quoteCode, with: pair.quote),
+                  pair.matches(series.meta.type), ["UTC", "GMT", "Etc/UTC"].contains(zoneID),
+                  series.meta.currency == nil || series.meta.currency == pair.quote else { throw MarketFailure.invalidData }
+            currency = pair.quote
+        } else {
+            let kind = series.meta.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard !CurrencyPair.accepts(series.meta.type), !kind.contains("future"), !kind.contains("commodity"),
+                  let code = series.meta.currency else { throw MarketFailure.invalidData }
+            currency = code
+        }
         guard currency.utf8.count == 3,
               currency.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else {
             throw MarketFailure.invalidData
@@ -85,11 +110,13 @@ enum MarketData {
                   row.close.isFinite, row.close > 0, seenDays.insert(row.datetime).inserted else {
                 throw MarketFailure.invalidData
             }
-            return DailyPrice(day: row.datetime, close: row.close)
+            var bar = DailyPrice(day: row.datetime, close: row.close, high: row.high, low: row.low, open: row.open)
+            bar.open = bar.candleOpen
+            return bar.hasRange ? bar : DailyPrice(day: row.datetime, close: row.close)
         }.sorted { $0.day < $1.day }
         return QuoteHistory(
             symbol: normalizedSymbol, currency: currency, timezone: timezone.identifier,
-            bars: bars, fetchedAt: fetchedAt
+            bars: bars, fetchedAt: fetchedAt, instrumentType: series.meta.type
         )
     }
 
@@ -151,11 +178,12 @@ enum MarketData {
         }
     }
 
-    private static func failure(for code: Int, response: HTTPURLResponse, at now: Date) -> MarketFailure {
+    static func failure(for code: Int, response: HTTPURLResponse, at now: Date) -> MarketFailure {
         switch code {
         case 400, 404, 422: .invalidData
-        case 401, 403: .unauthorized
-        case 429: .rateLimited(retryDelay(response.value(forHTTPHeaderField: "Retry-After"), at: now))
+        case 401: .unauthorized
+        case 403: .restricted
+        case 429: .rateLimited(min(86_400, retryDelay(response.value(forHTTPHeaderField: "Retry-After"), at: now)))
         default: .unavailable
         }
     }
@@ -182,13 +210,18 @@ private struct ProviderError: Decodable {
 private struct ProviderSeries: Decodable {
     struct Metadata: Decodable {
         let symbol: String
-        let currency: String
+        let currency: String?
         let exchange: String?
-        let exchangeTimezone: String
+        let type: String?
+        let exchangeTimezone: String?
+        let baseCode: String?
+        let quoteCode: String?
 
         enum CodingKeys: String, CodingKey {
-            case symbol, currency, exchange
+            case symbol, currency, exchange, type
             case exchangeTimezone = "exchange_timezone"
+            case baseCode = "currency_base"
+            case quoteCode = "currency_quote"
         }
     }
 
@@ -196,11 +229,21 @@ private struct ProviderSeries: Decodable {
         let datetime: String
         let close: Double
 
-        enum CodingKeys: String, CodingKey { case datetime, close }
+        let high: Double?
+        let low: Double?
+        let open: Double?
+        enum CodingKeys: String, CodingKey { case datetime, close, high, low, open }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             datetime = try values.decode(String.self, forKey: .datetime)
+            func optionalPrice(_ key: CodingKeys) -> Double? {
+                if let text = try? values.decode(String.self, forKey: key) { return Double(text) }
+                return try? values.decode(Double.self, forKey: key)
+            }
+            high = optionalPrice(.high)
+            low = optionalPrice(.low)
+            open = optionalPrice(.open)
             if let text = try? values.decode(String.self, forKey: .close), let price = Double(text) {
                 close = price
             } else {

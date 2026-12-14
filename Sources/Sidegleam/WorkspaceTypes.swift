@@ -11,6 +11,19 @@ struct Position: Codable, Identifiable, Hashable, Sendable {
 struct DailyPrice: Codable, Hashable, Sendable {
     let day: String
     let close: Double
+    var high: Double? = nil
+    var low: Double? = nil
+    var open: Double? = nil
+
+    var candleOpen: Double? {
+        guard hasRange, let low, let high, let open, open.isFinite, low <= open, open <= high else { return nil }
+        return open
+    }
+
+    var hasRange: Bool {
+        guard let high, let low else { return false }
+        return high.isFinite && low.isFinite && low > 0 && low <= close && close <= high
+    }
 }
 
 struct QuoteHistory: Codable, Sendable {
