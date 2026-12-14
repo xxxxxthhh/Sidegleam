@@ -39,6 +39,19 @@ struct CompanyReplayTests {
     private let festival = listing([bar("2026-02-12", 19), bar("2026-02-13", 20)], fetched: "2026-02-13T08:11:00Z")
     private let halfDay = recorded("2026-02-16T03:59:00Z", base: 20)
 
+    @Test func replayTailUsesRecordedSessionCloseAndNeverExtendsTheSeries() throws {
+        let partial = recorded("2026-02-16T03:30:00Z", base: 20)
+        let time = "2026-02-18T04:00:00Z"
+        let panel = prices(time, quote: festival, tick: nil, regular: partial)
+        let review = try #require(panel.minutes)
+        #expect(review.tailClose == at("2026-02-16T04:00:00Z"))
+        #expect(review.tick.minutes.map(\.time) == partial.minutes.map(\.time))
+        #expect(review.tick.price == partial.price && review.baseDay == "2026-02-13")
+        #expect(halfDay.missingReplayTailClose(for: festival) == nil)
+        let live = prices("2026-02-16T03:30:20Z", quote: festival, tick: partial, regular: partial)
+        #expect(live.minutes?.kind == .live && live.minutes?.tailClose == nil)
+    }
+
     @Test func springFestivalHalfDayReplaysAcrossClosuresUntilTheReopening() throws {
         // During the half day the valid quote keeps priority over any review.
         let live = prices("2026-02-16T03:59:59Z", quote: festival, tick: halfDay, regular: halfDay)

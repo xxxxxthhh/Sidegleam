@@ -71,6 +71,8 @@ struct CompanyPrices {
         let recordedDay: String
         /// Calendar replay viewed on a later exchange-local day (`MinuteChart.replayCrossDay`).
         let crossDay: Bool
+        /// Regular replay recorded short of its scheduled close (`IntradayQuote.missingReplayTailClose`); nil otherwise.
+        var tailClose: Date? = nil
     }
 
     /// Only an exact watchlist listing with its own daily series qualifies. `live` is the already validated tick;
@@ -89,7 +91,8 @@ struct CompanyPrices {
         if let regular, regular.symbol == symbol, let base = regular.replayBaseDay(for: history, at: now) {
             let recorded = day(regular.timestamp)
             let crossDay = TradingSchedule.coversSessionCalendar(history, year: Int(recorded.prefix(4)) ?? 0) && recorded != day(now)
-            return MinuteSource(tick: regular, kind: .regular, baseDay: base, recordedDay: recorded, crossDay: crossDay)
+            return MinuteSource(tick: regular, kind: .regular, baseDay: base, recordedDay: recorded, crossDay: crossDay,
+                                tailClose: regular.missingReplayTailClose(for: history))
         }
         return nil
     }
@@ -595,7 +598,7 @@ struct CompanyDrawer: View {
             }.lineLimit(1).minimumScaleFactor(0.8)
             MinuteChart(tick: tick, position: position, zone: zone, chinese: chinese, morningReview: morning, closeReview: !morning,
                         replayBaseDay: review.baseDay, replayCrossDay: review.crossDay,
-                        compact: true)
+                        replayTailClose: morning ? nil : review.tailClose, compact: true)
                 .frame(height: 190).id(tick.symbol + (morning ? "lunch" : "regular-review"))
         }.padding(10).background(.secondary.opacity(0.08), in: .rect(cornerRadius: 9))
     }

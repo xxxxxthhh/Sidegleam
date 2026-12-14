@@ -558,7 +558,7 @@ struct MarketPane: View {
                 let crossDay = TradingSchedule.coversSessionCalendar(q, year: Int(recorded.prefix(4)) ?? 0)
                     && recorded != MarketAge.stamp(now, zone: q.timezone).prefix(10)
                 MinuteChart(tick: tick, position: position, zone: zone, chinese: chinese, closeReview: true, replayBaseDay: replayDay,
-                            replayCrossDay: crossDay, readout: readout)
+                            replayCrossDay: crossDay, replayTailClose: tick.missingReplayTailClose(for: q), readout: readout)
                     .id(q.symbol + "regular-review")
             } else if showMinutes, let tick = minuteTick, let zone = TimeZone(identifier: q.timezone) {
                 MinuteChart(tick: tick, position: position, zone: zone, chinese: chinese, morningReview: morningReview, readout: readout)

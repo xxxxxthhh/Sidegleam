@@ -45,6 +45,10 @@ struct MinuteChart: View {
     /// Calendar replay (Shanghai SSE, Tokyo JPX, Hong Kong HKEX, Taipei TWSE) viewed on a later local day: label the recording date and
     /// the original baseline date. The last bar is the final recorded continuous-trading minute, not an official close.
     var replayCrossDay = false
+    /// Regular replay whose recording stops before the session's final minute: the scheduled regular close
+    /// (`IntradayQuote.missingReplayTailClose`). The footer adds one short note so the auto-fitted x-axis is not read as a
+    /// complete session. Never set for live or morning charts.
+    var replayTailClose: Date? = nil
     var previewCursor: Date? = nil
     /// Markets detail readout: the inspected indicator's unit and precision, otherwise percent.
     var readout: IndicatorReadout? = nil
@@ -197,15 +201,23 @@ struct MinuteChart: View {
             Text((replayCrossDay ? tr("Recorded ", "录制日 ") : "") + MarketAge.stamp(tick.timestamp, zone: zone.identifier).prefix(10))
         }
         if morningReview || closeReview { Text(tr("Last bar ", "末笔 ") + clock(tick.timestamp)) }
+        if !compact { tailNote }
     }
 
     @ViewBuilder private var footerTrail: some View {
+        if compact { tailNote }
         Text(String(tick.minutes.count) + tr(" bars · 1m", " 根 · 1 分钟"))
         if let lunch = tick.lunchBreak {
             Text(tr("Lunch ", "午休 ") + clock(lunch.start) + "–" + clock(lunch.end))
         }
         if tick.dataGapCount > 0 {
             Text(tr("Gaps ", "断点 ") + String(tick.dataGapCount)).foregroundStyle(.orange)
+        }
+    }
+
+    @ViewBuilder private var tailNote: some View {
+        if closeReview, let close = replayTailClose, tick.timestamp < close {
+            Text(tr("Partial replay · ", "尾段缺失 · ") + clock(close) + tr(" close", " 收市")).foregroundStyle(.orange)
         }
     }
 }

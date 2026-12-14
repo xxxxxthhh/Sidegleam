@@ -539,6 +539,27 @@ final class Watchlist {
         return model
     }
 
+    /// Synthetic US regular replay that stops short of the close, for `replay-tail` and `company-replay-tail`: QZRT's
+    /// cached Friday 2026-12-11 regular minutes run 09:30–15:30 ET (361 bars, last bar 15:30) against the Thursday 12-10
+    /// close 100, while the scheduled close is 16:00. The daily series (with the 12-11 close) was fetched, and the view is,
+    /// Friday 16:40 ET, so the replay stays eligible until the Monday open. No minutes are added after 15:30.
+    static func syntheticReplayTail() throws -> Watchlist {
+        let model = Watchlist(file: nil, key: { nil })
+        let now = try Date("2026-12-11T21:40:00Z", strategy: .iso8601)
+        try model.replace([Position(symbol: "QZRT", shares: 10, cost: 96)])
+        model.archive.quotes["QZRT"] = QuoteHistory(symbol: "QZRT", currency: "USD", timezone: "America/New_York",
+                                                   bars: [DailyPrice(day: "2026-12-09", close: 99.2), DailyPrice(day: "2026-12-10", close: 100),
+                                                          DailyPrice(day: "2026-12-11", close: 101.9)], fetchedAt: now)
+        let open = try Date("2026-12-11T14:30:00Z", strategy: .iso8601)
+        let minutes = (0...360).map { i -> MinutePoint in
+            let x = Double(i)
+            return MinutePoint(time: open + x * 60, price: ((100.3 + x / 260 + 0.3 * sin(x / 19)) * 100).rounded() / 100, run: 0)
+        }
+        model.regularMinutes["QZRT"] = IntradayQuote(symbol: "QZRT", currency: "USD", price: minutes.last!.price,
+                                                     timestamp: minutes.last!.time, phase: .regular, base: 100, minutes: minutes)
+        return model
+    }
+
     /// Synthetic Shanghai 2026 daily bars after the Spring Festival closure (Feb 15–23), viewed 2026-02-24 15:30 local.
     /// Every listing carries weekend and closure placeholder rows (2/16, 2/17, 2/20). Expected outcomes:
     /// FULL.SH passes against 2/13, GAP.SH lacks the 2/13 prior close, LATE.SH misses the 2/24 close, EARLY.SH was
