@@ -268,7 +268,9 @@ struct NewsView: View {
                     .foregroundStyle(item.snippet.isEmpty ? .secondary : .primary)
                 if store.aiSettings.enabled {
                     Divider()
-                    NewsSummaryPanel(chinese: chinese, item: item, settings: store.aiSettings, controller: summary)
+                    NewsSummaryPanel(chinese: chinese, item: item, settings: store.aiSettings, controller: summary, store: store,
+                                     isSelected: { selectedItemID == item.id })
+                        .onChange(of: item) { summary.reset() }
                 }
             }
             .frame(maxWidth: 720, alignment: .leading)
@@ -285,7 +287,7 @@ struct NewsView: View {
                 Text(t("Saved ", "收藏于 ") + saved.savedAt.formatted(date: .abbreviated, time: .shortened))
                     .font(.callout).foregroundStyle(.secondary)
                 readerActions(link: saved.link.flatMap { URL(string: $0) }.flatMap(Self.webURL), saved: true) {
-                    store.removeSaved(saved.id)
+                    guard store.removeSaved(saved) else { return }
                     selectedItemID = nil
                 }
                 Divider()
@@ -299,8 +301,9 @@ struct NewsView: View {
         }
     }
 
-    private static func webURL(_ url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host != nil else { return nil }
+    static func webURL(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 
@@ -352,6 +355,8 @@ final class NewsSummaryController {
     }
 
     func prepare(item: NewsItem, settings: NewsAISettings, chinese: Bool) {
+        reset()
+        guard settings.enabled else { return }
         do {
             phase = .preview(try NewsSummaryRequest.make(item: item, settings: settings, chinese: chinese))
         } catch let error as NewsSummaryError {
@@ -365,20 +370,26 @@ final class NewsSummaryController {
 
     /// Called only from the explicit Send button. Reads the key from the Vault at that moment.
     func send(_ request: NewsSummaryRequest, chinese: Bool) {
+        guard phase == .preview(request) else { return }
         task?.cancel()
         phase = .sending(request)
         let client = client
         let readKey = readKey
         task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 guard let key = try readKey(request.endpoint), !key.isEmpty else { throw NewsSummaryError.missingKey }
                 let text = try await request.send(apiKey: key, client: client)
+                guard !Task.isCancelled else { return }
                 self?.phase = .done(itemID: request.itemID, text: text)
             } catch is CancellationError {
+                guard !Task.isCancelled else { return }
                 self?.phase = .idle
             } catch let error as NewsSummaryError {
+                guard !Task.isCancelled else { return }
                 self?.phase = .failed(error.message(chinese: chinese))
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.phase = .failed(error.localizedDescription)
             }
         }
@@ -401,6 +412,9 @@ private struct NewsSummaryPanel: View {
     let item: NewsItem
     let settings: NewsAISettings
     let controller: NewsSummaryController
+    let store: NewsStore
+    /// Read at click time: the reader's current selection still shows this row.
+    let isSelected: () -> Bool
 
     private func t(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
@@ -451,7 +465,9 @@ private struct NewsSummaryPanel: View {
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             HStack {
                 Button(sending ? t("Sending…", "发送中…") : t("Send to \(request.endpoint.host ?? "")", "发送到 \(request.endpoint.host ?? "")")) {
-                    controller.send(request, chinese: chinese)
+                    guard controller.phase == .preview(request) else { return }
+                    guard request.itemID == item.id, isSelected() else { controller.reset(); return }
+                    store.sendStorySummary(request, controller: controller, chinese: chinese)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(sending)

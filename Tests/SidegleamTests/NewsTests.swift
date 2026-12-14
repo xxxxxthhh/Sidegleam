@@ -265,6 +265,33 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
 
+    func testRankedMemberSaveAndReviewedRemoval() throws {
+        let persistence = tempPersistence()
+        let store = NewsStore(persistence: persistence, client: ScriptedClient([]).client)
+        store.loadIfNeeded()
+        func member(_ title: String) -> NewsRankedMember {
+            NewsRankedMember(item: NewsItem(id: "evicted", sourceID: "removed", sourceTitle: "Publisher", title: title,
+                                            link: "https://example.com/story", published: nil, snippet: "private excerpt"))
+        }
+        store.saveStory(member("Original"))
+        store.saveStory(member("Changed"))
+        store.saveStory(member("Changed"))
+        let original = try XCTUnwrap(store.savedItem("evicted"))
+        XCTAssertEqual(store.saved.count, 2)
+        let other = try XCTUnwrap(store.savedItem(member("Changed")))
+        XCTAssertNotEqual(original.id, other.id)
+        XCTAssertEqual(original.storyID, other.storyID)
+        XCTAssertTrue(store.removeSaved(other))
+        XCTAssertEqual(original.title, "Original")
+        XCTAssertEqual(try persistence.load().saved.first?.sourceTitle, "Publisher")
+        XCTAssertTrue(store.removeSaved(original))
+        store.saveStory(member("Replacement"))
+        XCTAssertFalse(store.removeSaved(original))
+        XCTAssertEqual(try persistence.load().saved.first?.title, "Replacement")
+        XCTAssertNil(NewsView.webURL(URL(fileURLWithPath: "/tmp/example")))
+        XCTAssertNil(NewsView.webURL(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
+    }
+
     func testEventBookmarkBusyWriterDoesNotLoseSavedEvent() throws {
         let disk = tempPersistence()
         let archive = NewsSavedEvents(newsURL: disk.fileURL)
@@ -300,6 +327,128 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), before)
         XCTAssertTrue(archive.remove(original))
         XCTAssertNil(archive.failure)
+    }
+
+    func testStoryReopensOnlyMatchingSavedGroupsAfterRelaunch() throws {
+        let disk = tempPersistence()
+        let client = ScriptedClient([])
+        let stamp = Date(timeIntervalSince1970: 1_796_000_000.375)
+        func group(_ id: String, _ path: String, _ date: Date) -> NewsRankedEvent {
+            let item = NewsItem(id: "shared", sourceID: "s", sourceTitle: "Wire", title: "Update",
+                                link: "https://example.org/" + path, published: date, snippet: "")
+            return NewsRankedEvent(id: id, batchID: id, title: "Group", importance: .low,
+                                   members: [NewsRankedMember(item: item)], rankedAt: stamp, model: "fixture")
+        }
+        let first = group("one", "original", stamp)
+        let archive = NewsSavedEvents(newsURL: disk.fileURL)
+        archive.reload()
+        for event in [first, group("two", "original", stamp), group("changed", "replacement", stamp),
+                      group("date", "original", stamp + 1)] {
+            XCTAssertTrue(archive.save(event, at: stamp))
+        }
+        var state = NewsState()
+        state.saved = [SavedNewsItem(member: first.members[0], savedAt: stamp, rowID: "bookmark")]
+        state.sources = [NewsSource(id: "s", url: "https://example.org/rss", title: "Wire", addedAt: stamp)]
+        let cached = NewsItem(id: "shared", sourceID: "s", sourceTitle: "Wire", title: "Update",
+                              link: "https://example.org/original", published: stamp, snippet: "current")
+        state.cache["s"] = NewsFeedSnapshot(title: "Wire", items: [cached], fetchedAt: stamp)
+        state.ranking.events = [first]
+        try disk.save(state)
+        let reloaded = try XCTUnwrap(disk.load().ranking.events.first)
+        XCTAssertTrue(try XCTUnwrap(archive.entry("one")).matches(reloaded))
+        XCTAssertFalse(try XCTUnwrap(archive.entry("one")).matches(group("one", "changed", stamp)))
+        state.ranking.events = []
+        try disk.save(state)
+        let store = NewsStore(persistence: disk, client: client.client)
+        store.loadIfNeeded()
+        let saved = try XCTUnwrap(store.saved.first)
+        XCTAssertTrue(store.rankedMatches(for: saved).isEmpty)
+        let member = first.members[0]
+        XCTAssertEqual(store.archivedBookmark(member), saved)
+        let feed = try XCTUnwrap(store.item(id: member.itemID))
+        XCTAssertEqual(store.archivedReading(member), .cached(feed))
+        XCTAssertFalse(member.matchesSnapshot(feed))
+        for mismatch in [group("changed", "replacement", stamp), group("date", "original", stamp + 1)] {
+            XCTAssertNil(store.archivedBookmark(mismatch.members[0]))
+            XCTAssertEqual(store.archivedReading(mismatch.members[0]), .changed)
+        }
+        let groups = store.savedGroups(for: saved)
+        XCTAssertEqual(groups.map(\.id), ["two", "one"])
+        XCTAssertTrue(store.savedEvents.remove(try XCTUnwrap(groups.first)))
+        XCTAssertEqual(store.savedGroups(for: saved).map(\.id), ["one"])
+        XCTAssertTrue(store.removeSaved(saved))
+        XCTAssertTrue(store.savedGroups(for: saved).isEmpty)
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    func testRetryLocalSavePreservesFetchedStoriesWithoutAnotherRequest() async throws {
+        let disk = tempPersistence()
+        let client = ScriptedClient([.success((Data(NewsFixtures.rss.utf8), 200))])
+        let store = NewsStore(persistence: disk, client: client.client, personalAccess: { true })
+        store.loadIfNeeded()
+        let source = try store.addSource("https://example.org/news")
+        store.updateAISettings(NewsAISettings(enabled: true))
+        store.setRefreshPreview(true, chinese: true)
+        store.refresh(only: source.id)
+        // The first batch starts with healthy storage. Fail its commit before yielding the main actor.
+        try FileManager.default.removeItem(at: disk.fileURL)
+        try FileManager.default.createDirectory(at: disk.fileURL, withIntermediateDirectories: true)
+        await store.waitForRefresh()
+        XCTAssertTrue(store.pendingWrite)
+        XCTAssertEqual(store.rankPhase, .idle)
+        store.refresh(only: source.id)
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertEqual(store.items(for: source.id).count, 2)
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertFalse(store.retryPersistence())
+        try FileManager.default.removeItem(at: disk.fileURL)
+        XCTAssertTrue(store.retryPersistence())
+        XCTAssertFalse(store.pendingWrite)
+        XCTAssertFalse(store.retryPersistence())
+        XCTAssertEqual(try disk.load().cache[source.id]?.items.count, 2)
+        XCTAssertEqual(client.requestCount, 1)
+    }
+
+    func testUnreadableArchiveRequiresRepairedFileBeforeRecovery() throws {
+        let disk = tempPersistence()
+        let client = ScriptedClient([])
+        try disk.save(NewsState())
+        let broken = Data("{bad".utf8)
+        try broken.write(to: disk.fileURL)
+        let store = NewsStore(persistence: disk, client: client.client)
+        store.loadIfNeeded()
+        XCTAssertThrowsError(try store.addSource("https://example.org/news"))
+        store.updateAISettings(NewsAISettings(enabled: true))
+        XCTAssertFalse(store.retryPersistence())
+        XCTAssertEqual(try Data(contentsOf: disk.fileURL), broken)
+        try FileManager.default.removeItem(at: disk.fileURL)
+        XCTAssertFalse(store.retryPersistence())
+        XCTAssertTrue(store.invalidArchive)
+        let source = NewsSource(id: "restored", url: "https://example.org/news", title: nil, addedAt: .now)
+        try disk.save(NewsState(sources: [source]))
+        XCTAssertTrue(store.retryPersistence())
+        XCTAssertEqual(store.sources.map(\.id), [source.id])
+        XCTAssertFalse(store.invalidArchive)
+        XCTAssertFalse(store.aiSettings.enabled)
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    func testFailedBookmarkWriteRetainsReviewedStory() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let persistence = NewsPersistence(fileURL: file)
+        let store = NewsStore(persistence: persistence, client: ScriptedClient([]).client)
+        store.loadIfNeeded()
+        let item = NewsItem(id: "keep", sourceID: "s", sourceTitle: "Feed", title: "Original", link: nil, published: nil, snippet: "")
+        store.saveStory(NewsRankedMember(item: item))
+        let original = try XCTUnwrap(store.savedItem(item.id))
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        XCTAssertFalse(store.removeSaved(original))
+        XCTAssertEqual(store.savedItem(item.id), original)
+        XCTAssertTrue(store.bookmarkRolledBack)
+        XCTAssertFalse(store.retryPersistence())
+        XCTAssertNotNil(store.storageError)
     }
 
     func testPersistenceRoundTripAndSavedItemsDoNotCopySnippets() async throws {

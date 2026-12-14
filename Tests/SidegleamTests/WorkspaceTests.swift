@@ -132,7 +132,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try list.replace([]))
         let news = NewsStore(persistence: NewsPersistence(fileURL: file), client: .live)
         news.loadIfNeeded()
-        _ = try news.addSource("https://example.invalid/news")
+        XCTAssertThrowsError(try news.addSource("https://example.invalid/news"))
+        XCTAssertTrue(news.sources.isEmpty)
         XCTAssertEqual(try Data(contentsOf: file), data)
     }
 
