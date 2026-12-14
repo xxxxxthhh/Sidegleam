@@ -44,6 +44,16 @@ private struct ClockUpdates: ViewModifier {
     }
 }
 
+/// Wake checks only the after-hours plans already started in Personal. Each plan guards its own due time and
+/// in-flight work, so a concurrent timer tick cannot duplicate a round. A batch may fetch several selected windows.
+@MainActor enum EarningsWakeCheck {
+    @discardableResult
+    static func run(retry: EarningsHistoryRetry, daily: EarningsHistoryDaily, authorized: Bool, now: Date) -> [Task<Void, Never>] {
+        guard authorized else { return [] }
+        return [retry.tick(now), daily.tick(now)].compactMap { $0 }
+    }
+}
+
 /// What the View > Appearance menu edits: the visible page's own scheme binding and its language.
 struct AppearanceControl {
     let scheme: Binding<ColorScheme?>

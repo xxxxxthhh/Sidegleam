@@ -836,9 +836,11 @@ final class EarningsStore {
 
     @ObservationIgnored private let onCommit: (([EarningsEvent], Set<String>) -> Void)?
     @ObservationIgnored private var storedResults: Set<String> = []
+    let historyArchive: EarningsHistoryArchive
 
     init(fileURL: URL, onCommit: (([EarningsEvent], Set<String>) -> Void)? = nil) {
         self.fileURL = fileURL
+        historyArchive = EarningsHistoryArchive(calendar: fileURL)
         self.onCommit = onCommit
     }
 
@@ -854,6 +856,7 @@ final class EarningsStore {
     func load() {
         guard !loaded else { return }
         loaded = true
+        historyArchive.load()
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
             let data = try Data(contentsOf: fileURL)
@@ -1064,6 +1067,7 @@ final class EarningsStore {
             var received = results.subtracting(storedResults)
             if let correctedResultID { received.remove(correctedResultID) }
             storedResults = results
+            historyArchive.retain(candidate)
             onCommit?(candidate, received)
         } catch {
             storageFailed = true
