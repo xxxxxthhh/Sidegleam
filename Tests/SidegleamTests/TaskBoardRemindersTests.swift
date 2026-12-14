@@ -22,6 +22,7 @@ private final class FakeReminders: RemindersProviding {
     var failCompleted = false
     var availableLists: [ReminderList] = []
     var scopes: [Set<String>?] = []
+    var preferences: UserDefaults?
     func calendars() throws -> [ReminderList] { availableLists }
     func completedIDs(in day: DateInterval, listIDs: Set<String>?) async throws -> Set<String> {
         scopes.append(listIDs)
@@ -709,10 +710,90 @@ final class TaskBoardRemindersTests: XCTestCase {
     }
 
     func testStatusMapping() {
+        XCTAssertNil(EventKitRemindersProvider(preferences: nil).preferences)
         XCTAssertEqual(EventKitRemindersProvider.map(.notDetermined), .notDetermined)
         XCTAssertEqual(EventKitRemindersProvider.map(.denied), .denied)
         XCTAssertEqual(EventKitRemindersProvider.map(.restricted), .restricted)
         XCTAssertEqual(EventKitRemindersProvider.map(.writeOnly), .writeOnly)
         XCTAssertEqual(EventKitRemindersProvider.map(.fullAccess), .full)
+    }
+
+    func testRememberedListsOnlyPreselectAfterConnectAndAccess() async throws {
+        let suite = "SidegleamTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = RemindersModel.rememberedListsKey
+        let p = FakeReminders(access: .full, items: [item("1")])
+        p.availableLists = ["a", "b", "c"].map { ReminderList(id: $0, title: "Synthetic \($0)", source: "Home") }
+        p.preferences = defaults
+        let m = RemindersModel(provider: p)
+        XCTAssertTrue(m.canRememberLists)
+        await m.connect()
+        await m.selectLists(["a"])
+        XCTAssertNil(defaults.object(forKey: key), "remembering is off unless chosen")
+        await m.selectLists(nil, remember: true)
+        XCTAssertEqual(defaults.stringArray(forKey: key), [], "All lists is stored as an empty array")
+        m.disconnect()
+        let allScopes = p.scopes.count
+        await m.connect()
+        XCTAssertTrue(m.remembersAll)
+        XCTAssertFalse(m.scopeConfirmed, "a remembered All lists still needs Load reminders")
+        XCTAssertEqual(p.scopes.count, allScopes)
+        await m.selectLists(["b", "a"], remember: true)
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["a", "b"])
+        let fetches = p.fetches
+        await m.selectLists(["a", "b"], remember: true)
+        XCTAssertEqual(p.fetches, fetches, "saving an unchanged scope does not reload")
+        m.writeBackConsent = true
+        m.disconnect()
+        XCTAssertNil(m.rememberedLists)
+        XCTAssertTrue(m.rememberedSelection.isEmpty)
+
+        p.availableLists.removeAll { $0.id == "b" }
+        let scopes = p.scopes.count
+        await m.connect()
+        XCTAssertEqual(m.rememberedLists, ["a", "b"])
+        XCTAssertEqual(m.rememberedSelection, ["a"], "a list that disappeared is skipped")
+        XCTAssertFalse(m.remembersAll)
+        XCTAssertFalse(m.scopeConfirmed, "preselection still needs Load reminders")
+        XCTAssertEqual(p.scopes.count, scopes)
+        XCTAssertFalse(m.writeBackConsent)
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["a", "b"], "stored identifiers are not rewritten implicitly")
+        p.availableLists = [ReminderList(id: "c", title: "Synthetic c", source: "Home")]
+        await m.reload()
+        XCTAssertTrue(m.rememberedSelection.isEmpty)
+        XCTAssertFalse(m.remembersAll, "vanished selected lists never become All lists")
+        XCTAssertFalse(m.scopeConfirmed)
+
+        p.access = .denied
+        await m.refreshIfConnected()
+        XCTAssertNil(m.rememberedLists)
+        m.disconnect()
+        await m.connect()
+        XCTAssertNil(m.rememberedLists, "no preselection without read access")
+
+        p.access = .full
+        m.disconnect()
+        await m.connect()
+        m.forgetLists()
+        XCTAssertNil(m.rememberedLists)
+        XCTAssertNil(defaults.object(forKey: key))
+        m.disconnect()
+        await m.connect()
+        XCTAssertNil(m.rememberedLists)
+    }
+
+    func testRememberingWithoutInjectedPreferencesStoresNothing() async {
+        let p = FakeReminders(access: .full, items: [item("1")])
+        p.availableLists = [ReminderList(id: "a", title: "A", source: "Home")]
+        let m = RemindersModel(provider: p)
+        XCTAssertFalse(m.canRememberLists)
+        await m.connect()
+        await m.selectLists(nil, remember: true)
+        XCTAssertTrue(m.hasLoaded)
+        XCTAssertNil(m.rememberedLists)
+        let preview = RemindersModel.preview(chinese: false, initial: true)
+        XCTAssertFalse(preview.canRememberLists)
+        XCTAssertNil(preview.rememberedLists)
     }
 }

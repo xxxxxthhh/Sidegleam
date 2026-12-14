@@ -6,6 +6,8 @@ import Foundation
 //  - Reading needs the system's full-access grant. Writing completion back additionally needs an in-app
 //    consent that is off at every launch and is never persisted.
 //  - Reminder data stays in memory. It is copied into local tasks only by an explicit user action.
+//  - Optionally, the confirmed scope (list identifiers, or All lists) is remembered on this Mac (off by default). It
+//    only preselects the chooser after the user connects and macOS grants access; loading still needs a click.
 
 enum RemindersAccess: Equatable, Sendable {
     case notDetermined, restricted, denied, writeOnly, full
@@ -88,6 +90,13 @@ protocol RemindersProviding: AnyObject {
     func setCompleted(id: String, _ done: Bool) throws
     /// Releases any EventKit objects. Called on Disconnect.
     func reset()
+    /// Where remembered list identifiers live. Nil (the default) disables remembering, so tests and previews
+    /// never touch real preferences.
+    var preferences: UserDefaults? { get }
+}
+
+extension RemindersProviding {
+    var preferences: UserDefaults? { nil }
 }
 
 struct ReminderProgress: Equatable {
@@ -112,6 +121,14 @@ final class RemindersModel {
     private(set) var lists: [ReminderList] = []
     private(set) var scopeConfirmed = false
     private(set) var listIDs: Set<String>?
+    static let rememberedListsKey = "tasks.reminderLists.v1"
+    /// Scope saved by an explicit "Remember" choice; read only after Connect obtains access. Empty means All lists,
+    /// nil means nothing saved. Never titles or reminder content.
+    private(set) var rememberedLists: Set<String>?
+    var canRememberLists: Bool { provider.preferences != nil }
+    var remembersAll: Bool { rememberedLists?.isEmpty == true }
+    /// Remembered lists that still exist. Lists that disappeared are skipped and never turn into All lists.
+    var rememberedSelection: Set<String> { (rememberedLists ?? []).intersection(lists.map(\.id)) }
     var unavailableLists: Bool {
         guard let listIDs else { return false }
         return listIDs.isEmpty || !listIDs.isSubset(of: Set(lists.map(\.id)))
@@ -124,13 +141,23 @@ final class RemindersModel {
         return chinese ? "已选 \(listIDs.count) 个列表" : "\(listIDs.count) lists selected"
     }
 
-    func selectLists(_ ids: Set<String>?) async {
-        guard connected, !connecting, access.canRead, ids?.isEmpty != true,
-              !scopeConfirmed || listIDs != ids else { return }
+    /// `remember` saves the confirmed scope for the next Connect; All lists is stored as an empty array.
+    func selectLists(_ ids: Set<String>?, remember: Bool = false) async {
+        guard connected, !connecting, access.canRead, ids?.isEmpty != true else { return }
+        if remember, let preferences = provider.preferences {
+            preferences.set((ids ?? []).sorted(), forKey: Self.rememberedListsKey)
+            rememberedLists = ids ?? []
+        }
+        guard !scopeConfirmed || listIDs != ids else { return }
         clearRows()
         scopeConfirmed = true
         listIDs = ids
         await reload()
+    }
+
+    func forgetLists() {
+        provider.preferences?.removeObject(forKey: Self.rememberedListsKey)
+        rememberedLists = nil
     }
     private(set) var loading = false
     private(set) var failure: RemindersError?
@@ -280,7 +307,11 @@ final class RemindersModel {
         guard gen == generation else { return }
         connecting = false
         access = result
-        if access.canRead { await reload() } else { dropData() }
+        guard access.canRead else { dropData(); return }
+        if let saved = provider.preferences?.stringArray(forKey: Self.rememberedListsKey) {
+            rememberedLists = Set(saved)
+        }
+        await reload()
     }
 
     func reload(automatic: Bool = false) async {
@@ -378,6 +409,7 @@ final class RemindersModel {
         clearRows()
         lists = []
         listIDs = nil
+        rememberedLists = nil
         scopeConfirmed = false
         writeBackConsent = false
     }
@@ -408,6 +440,9 @@ private final class OfflineReminderProvider: RemindersProviding {
 final class EventKitRemindersProvider: RemindersProviding {
     static let changeNotification = Notification.Name.EKEventStoreChanged
     private var store: EKEventStore?
+    let preferences: UserDefaults?
+
+    init(preferences: UserDefaults? = .standard) { self.preferences = preferences }
 
     static func map(_ status: EKAuthorizationStatus) -> RemindersAccess {
         switch status {

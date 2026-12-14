@@ -338,13 +338,16 @@ struct ReminderListChooser: View {
     let close: () -> Void
     @State private var draft: Set<String>
     @State private var all: Bool
+    @State private var remember: Bool
 
     init(chinese: Bool, model: RemindersModel, close: @escaping () -> Void) {
         self.chinese = chinese
         self.model = model
         self.close = close
-        _draft = State(initialValue: model.listIDs ?? [])
-        _all = State(initialValue: model.scopeConfirmed && model.listIDs == nil)
+        // A remembered scope only preselects the first choice after Connect; Load reminders is still required.
+        _draft = State(initialValue: model.listIDs ?? (model.scopeConfirmed ? [] : model.rememberedSelection))
+        _all = State(initialValue: model.scopeConfirmed ? model.listIDs == nil : model.remembersAll)
+        _remember = State(initialValue: model.rememberedLists != nil)
     }
 
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
@@ -379,6 +382,14 @@ struct ReminderListChooser: View {
                     Button(tr("Remove unavailable lists", "移除不可用列表") + " (\(missing.count))") { draft.formIntersection(available) }
                 }
             }
+            if model.canRememberLists {
+                Toggle(tr("Remember this choice on this Mac", "在这台 Mac 上记住此选择"), isOn: Binding(
+                    get: { remember },
+                    set: { remember = $0; if !$0 { model.forgetLists() } }
+                )).toggleStyle(.checkbox)
+                    .help(tr("Saves only list identifiers or All lists. Next time it is preselected after you connect. Turn off to forget it.",
+                             "仅保存列表标识符或“所有列表”，下次连接后预先选中。关闭即忘记。"))
+            }
             if model.scopeConfirmed {
                 Text(tr("Changing lists cancels pending completions and clears Undo.", "切换列表将取消待写入项并清空撤销记录。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
@@ -391,7 +402,7 @@ struct ReminderListChooser: View {
                 Button(model.scopeConfirmed ? tr("Apply", "应用") : tr("Load reminders", "读取提醒事项")) {
                     let ids = all ? nil : draft
                     if model.scopeConfirmed { close() }
-                    Task { await model.selectLists(ids) }
+                    Task { await model.selectLists(ids, remember: remember) }
                 }.keyboardShortcut(.defaultAction).disabled(!all && (draft.isEmpty || !missing.isEmpty))
             }
         }.padding(16).frame(width: 345)
