@@ -931,6 +931,13 @@ final class EarningsStore {
         return commit(candidate, requireWrite: true, evidenceOnly: true) && !storageFailed
     }
 
+    func attachCall(_ plan: EarningsCallLink) -> Bool {
+        guard !storageFailed, event(id: plan.call.id) == plan.call, event(id: plan.report.id) == plan.report,
+              let merged = EarningsCodec.normalized(plan.merged) else { return false }
+        let remaining = events.filter { $0.id != plan.call.id && $0.id != plan.report.id }
+        return commit(EarningsMath.sorted(remaining + [merged]), requireWrite: true) && !storageFailed
+    }
+
     func resolveMonth(_ month: String, symbol: String, day: String, now: Date) -> Bool {
         guard months[symbol] == month, month == EarningsCodec.unknownMonth || day.hasPrefix(month + "-"), EarningsDay.date(day) != nil else { return false }
         let event = EarningsEvent(symbol: symbol, day: day, updatedAt: now)
