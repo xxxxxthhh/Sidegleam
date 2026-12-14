@@ -78,4 +78,19 @@ import Testing
         #expect(HealthQuoteTimes.scheduleLine(plain, at: now, chinese: false, local: local)
                 == "Next automatic refresh · 2026-12-14 10:35:45 GMT+8 · local time")
     }
+
+    /// The health-ticks and health-schedule previews check their own states in both locales.
+    @MainActor @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("health-ticks") && PreviewPages.names.contains("health-calendar")
+                && PreviewPages.names.contains("health-schedule"))
+        // One fresh folder per page: the preview fixture saves its own sample archives once per folder.
+        for chinese in [false, true] {
+            for page in ["health-ticks", "health-schedule", "health-overnight-due"] {
+                let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-\(page)-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: dir) }
+                _ = try PreviewPages(folder: dir, chinese: chinese).view(page)
+            }
+        }
+    }
 }

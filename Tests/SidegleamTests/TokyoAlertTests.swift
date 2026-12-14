@@ -195,6 +195,17 @@ struct TokyoAlertTests {
         #expect(issue(range(base.map { $0.day == "2026-01-20" ? bar($0.day, 100) : $0 })) == .invalidRange)
     }
 
+    /// The alerts-tokyo preview checks its own fixture (FULL.T fires 05-01 → 05-07, GAP.T missing 05-01, WAIT.T unconfirmed).
+    @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("alerts-tokyo"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-alerts-tokyo-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("alerts-tokyo")
+        }
+    }
+
     @Test func shanghaiAndTokyoInOneBatchKeepTheirOwnSessions() throws {
         // Thursday 2026-02-12 at 02:00Z is 10:00 CST and 11:00 JST. 2026-02-11 is a JPX holiday but an SSE session.
         let now = moment("2026-02-12T02:00:00Z")

@@ -46,4 +46,16 @@ import Testing
         #expect(await model.retryFailedDaily("READY", authorized: true))
         #expect(WorkspaceHealthIssues(list: model, at: now).symbols == 1)
     }
+
+    /// The page checks its own states in both locales; the render-demo run builds the same fixture through `view`.
+    @Test func previewPageHoldsInBothLocales() async throws {
+        #expect(PreviewPages.names.contains("health-retry"))
+        for chinese in [false, true] {
+            let (model, now) = await PreviewPages.healthRetryModel()
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-health-retry-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).healthRetryPage(model, now: now)
+        }
+    }
 }

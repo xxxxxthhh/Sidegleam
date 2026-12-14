@@ -145,6 +145,17 @@ struct EarningsIndexBenchmarkTests {
         #expect(!EarningsCloseRefresh.eligible(indexReport, history: nikkei, now: now))
     }
 
+    /// The earnings-index preview checks its own fixture (4/28 → 4/30, +6.0%, ^N225 +1.0%, +1.0 pp) when built.
+    @MainActor @Test func indexPreviewFixtureHolds() throws {
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-index-preview-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(PreviewPages.names.contains("earnings-index"))
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("earnings-index")
+        }
+    }
+
     @Test func listingBenchmarkKeepsItsRule() throws {
         let bench = series("BENCH.T", [990, 1000, 1000, 1010])
         var saved = book(" bench.t ")

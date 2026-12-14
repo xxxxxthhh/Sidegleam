@@ -18,13 +18,30 @@ struct Entry {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for chinese in [false, true] {
             for (width, height) in [(1100, 700), (1920, 1080)] {
-                for section in [nil, SectionID.markets, .portfolio] {
+                let fixtureDir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-render-" + UUID().uuidString)
+                try FileManager.default.createDirectory(at: fixtureDir, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: fixtureDir) }
+                let fixtures = try PreviewPages(folder: fixtureDir, chinese: chinese)
+                let extras = width == 1100 ? PreviewPages.names : ["news", "earnings", "alerts", "replay-tail", "company-replay-tail"]
+                for page in ["", "markets", "pairs", "index", "groups", "tiles", "compact", "focus", "minutes", "indicators", "gold", "portfolio", "overview"] + extras {
                     try autoreleasepool {
                         let dark = width == 1100
                         let view: AnyView
-                        if let section {
-                            let model = try Watchlist.synthetic()
-                            view = AnyView(PersonalWorkspace(chinese: .constant(chinese), scheme: .constant(nil), preview: model, section: section, exit: {})
+                        if extras.contains(page) {
+                            view = fixtures.view(page)
+                        } else if let section = SectionID.allCases.first(where: { String(describing: $0) == (["pairs", "index", "groups", "tiles", "compact", "focus", "minutes", "indicators", "gold"].contains(page) ? "markets" : page) }) {
+                            let model: Watchlist
+                            switch page {
+                            case "gold": model = try .syntheticGold()
+                            case "indicators": model = try .syntheticIndicators()
+                            case "minutes": model = try .syntheticMinutes()
+                            case "groups": model = try .syntheticGroups()
+                            case "index": model = try .syntheticIndex()
+                            case "pairs": model = try .syntheticPairs()
+                            default: model = try .synthetic()
+                            }
+                            view = AnyView(PersonalWorkspace(chinese: .constant(chinese), scheme: .constant(nil), preview: model, section: section, previewGroup: page == "groups" ? .crypto : (page == "indicators" ? .stocks : (page == "gold" ? .commodities : .all)),
+                                                               previewLayout: page == "tiles" ? .standard : (page == "compact" ? .compact : (page == "focus" ? .focus : .list)), exit: {})
                                 .overlay(alignment: .bottomLeading) {
                                     Text(chinese ? "模拟数据" : "Synthetic data").font(.caption.bold()).padding(4).background(.regularMaterial)
                                 })
@@ -33,7 +50,15 @@ struct Entry {
                         }
                         let root = view
                             .frame(width: CGFloat(width), height: CGFloat(height))
+                            .background(Color(nsColor: .windowBackgroundColor))
+                            .overlay(alignment: .bottomLeading) {
+                                if extras.contains(page) {
+                                    Text(chinese ? "模拟数据" : "Synthetic data").font(.caption.bold()).padding(4).background(.regularMaterial)
+                                }
+                            }
+                            .environment(\.marketAppearance, MarketAppearance(dark: dark))
                             .environment(\.colorScheme, dark ? .dark : .light)
+                            .environment(\.locale, Locale(identifier: chinese ? "zh_Hans" : "en_US"))
                         let host = NSHostingView(rootView: root)
                         host.sizingOptions = []
                         let rect = NSRect(x: 0, y: 0, width: width, height: height)
@@ -48,7 +73,7 @@ struct Entry {
                         }
                         host.cacheDisplay(in: host.bounds, to: rep)
                         guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
-                        let name = (section.map { "\($0)-" } ?? "") + "\(chinese ? "zh" : "en")-\(width).png"
+                        let name = (page.isEmpty ? "" : page + "-") + "\(chinese ? "zh" : "en")-\(width).png"
                         try png.write(to: directory.appendingPathComponent(name), options: .atomic)
                         print("Rendered \(name)")
                     }

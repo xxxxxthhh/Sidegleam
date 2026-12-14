@@ -100,4 +100,19 @@ private func kr(_ bars: [DailyPrice], fetched: String, symbol: String = "SYNTHKR
         #expect(MarketData.dailyIssue(next, at: at("2027-01-04T07:00:00Z")) == .unverified)
         #expect(MarketData.confirmedCloses(next, at: at("2027-01-04T07:00:00Z")) == nil)
     }
+
+    /// The daily-kr preview checks its own fixture (year end, Seollal, exam day, 12/31 closure, index) in both locales.
+    @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("daily-kr"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-daily-kr-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let pages = try PreviewPages(folder: dir, chinese: chinese)
+            _ = pages.view("daily-kr")
+            // alert-gaps separates unsupported ^KS11 from recoverable 005930.KS.
+            _ = pages.view("alert-gaps")
+            _ = pages.view("market-zones")
+        }
+    }
 }

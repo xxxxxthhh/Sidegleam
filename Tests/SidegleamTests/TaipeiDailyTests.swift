@@ -145,6 +145,17 @@ private let newYear = [bar("2025-12-30", 600), bar("2025-12-31", 610), bar("2026
         #expect(MarketData.confirmedCloses(scenes[3].list.quotes["LUNAR.TW"]!, at: scenes[3].now)?.base == 900)
     }
 
+    /// The daily-tw preview checks its own fixture (fixed year end, both Lunar New Years, 13:31, index) in both locales.
+    @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("daily-tw"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-daily-tw-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("daily-tw")
+        }
+    }
+
     @Test func olderResponsesCompareRealSessionsPastSettlementOnlyPlaceholders() {
         let cached = tw([bar("2026-02-10", 690), bar("2026-02-11", 700), bar("2026-02-12", 9_999)], fetched: "2026-02-13T02:00:00Z")
         #expect(!MarketData.dailyRegresses(from: cached, to: tw([bar("2026-02-10", 690), bar("2026-02-11", 701)],

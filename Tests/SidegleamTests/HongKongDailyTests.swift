@@ -157,6 +157,17 @@ private let newYear = [bar("2025-12-30", 49.2), bar("2025-12-31", 50), bar("2026
         #expect(MarketData.confirmedCloses(scenes[3].list.quotes["NEXT.HK"]!, at: scenes[3].now)?.base == 52.5)
     }
 
+    /// The daily-hk preview checks its own fixture (year-end half day, Lunar New Year, half-day 12:11, 2027) in both locales.
+    @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("daily-hk"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-daily-hk-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("daily-hk")
+        }
+    }
+
     @Test func olderResponsesCompareRealSessionsPastHolidayPlaceholders() {
         let cached = hk([bar("2026-02-13", 60), bar("2026-02-16", 61), bar("2026-02-17", 99.99)], fetched: "2026-02-18T02:00:00Z")
         #expect(!MarketData.dailyRegresses(from: cached, to: hk([bar("2026-02-13", 60), bar("2026-02-16", 61.5)],

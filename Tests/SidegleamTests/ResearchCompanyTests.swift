@@ -61,4 +61,15 @@ struct ResearchCompanyTests {
         #expect(!CompanyOrigin.calendar.linksDates && CompanyOrigin.calendar.backToCalendar("NORTH"))
         #expect(CompanyOrigin.calendar.earningsTarget("NORTH", report: nil) == nil)
     }
+
+    /// The research-company preview builds from its own temporary fixture in both locales.
+    @Test func previewFixtureHolds() throws {
+        #expect(PreviewPages.names.contains("research-company"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-research-company-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("research-company")
+        }
+    }
 }

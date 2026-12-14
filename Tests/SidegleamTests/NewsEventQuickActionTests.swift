@@ -166,5 +166,6 @@ final class NewsEventQuickActionTests: XCTestCase {
         XCTAssertTrue(store.removeSaved(kept))
         XCTAssertFalse(store.removeSaved(kept))
         XCTAssertEqual(store.state.saved, [added])
+        XCTAssertTrue(PreviewPages.names.contains("news-story-actions"))
     }
 }

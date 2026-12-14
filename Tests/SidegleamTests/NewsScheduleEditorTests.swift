@@ -40,4 +40,14 @@ struct NewsScheduleEditorTests {
         #expect(draft.invalidFields.isEmpty)
         #expect(draft.settings == NewsScheduleSettings(openMinutes: 20, closedMinutes: 240, nightOpenMinutes: 1))
     }
+
+    @MainActor @Test func bilingualPreviewBuildsOffline() throws {
+        #expect(PreviewPages.names.contains("news-schedule"))
+        for chinese in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "sidegleam-news-schedule-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = try PreviewPages(folder: dir, chinese: chinese).view("news-schedule")
+        }
+    }
 }
