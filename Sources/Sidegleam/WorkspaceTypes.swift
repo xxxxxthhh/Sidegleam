@@ -67,30 +67,34 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 struct WebClient: Sendable {
     let send: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
-    static let live = WebClient { input in
-        guard await WorkspaceAccess.shared.enabled else { throw URLError(.userAuthenticationRequired) }
-        guard let url = input.url, url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
-              url.user == nil, url.password == nil else { throw URLError(.badURL) }
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.timeoutIntervalForResource = 45
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: input, delegate: NoRedirect())
-        let limit = 8 * 1024 * 1024
-        guard let http = response as? HTTPURLResponse, !(300..<400).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+    static let live = bounded(limit: 8 * 1024 * 1024)
+    static let article = bounded(limit: 400_000)
+
+    private static func bounded(limit: Int) -> WebClient {
+        WebClient { input in
+            guard await WorkspaceAccess.shared.enabled else { throw URLError(.userAuthenticationRequired) }
+            guard let url = input.url, url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil else { throw URLError(.badURL) }
+            let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            config.timeoutIntervalForResource = 45
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let (bytes, response) = try await session.bytes(for: input, delegate: NoRedirect())
+            guard let http = response as? HTTPURLResponse, !(300..<400).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+            guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+            var data = Data()
+            for try await byte in bytes {
+                if data.count >= limit { throw URLError(.dataLengthExceedsMaximum) }
+                if data.count.isMultiple(of: 8192) { try Task.checkCancellation() }
+                data.append(byte)
+            }
+            return (data, http)
         }
-        guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
-        var data = Data()
-        for try await byte in bytes {
-            if data.count >= limit { throw URLError(.dataLengthExceedsMaximum) }
-            if data.count.isMultiple(of: 8192) { try Task.checkCancellation() }
-            data.append(byte)
-        }
-        return (data, http)
     }
 }
 
