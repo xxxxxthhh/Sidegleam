@@ -23,6 +23,7 @@ import Testing
             clock.now += 3600
             await retry.tick(clock.now)?.value
             #expect(retry.reason == .basisMismatch && retry.tick(clock.now + 3600) == nil)
+            #expect(WorkspaceHealthIssues(historyRetry: retry, at: clock.now).total == 1)
             #expect(store.historyArchive.reading(item) == original)
         }
     }

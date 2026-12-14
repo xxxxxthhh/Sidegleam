@@ -162,6 +162,8 @@ import Testing
             #expect(session.tick(state.now) == nil)
             #expect(session.calendar == nil && state.calls.count == (action == "late" ? 0 : 1))
             if action == "limit" { #expect(session.end == .failed) }
+            let issues = WorkspaceHealthIssues(closeRefresh: session, at: state.now)
+            #expect(issues.earningsTasks == (action == "limit" ? [.close(peers: false)] : []))
         }
     }
 }

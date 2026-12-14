@@ -898,7 +898,9 @@ final class NewsStoreTests: XCTestCase {
         let broken = Data("{bad".utf8)
         try broken.write(to: disk.fileURL)
         let store = NewsStore(persistence: disk, client: client.client)
+        XCTAssertEqual(WorkspaceHealthIssues(news: store, at: .now).total, 0, "Checking the badge must not load the archive")
         store.loadIfNeeded()
+        XCTAssertEqual(WorkspaceHealthIssues(news: store, at: .now).archives, [.news])
         XCTAssertThrowsError(try store.addSource("https://example.org/news"))
         store.updateAISettings(NewsAISettings(enabled: true))
         XCTAssertFalse(store.retryPersistence())
@@ -911,6 +913,7 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertTrue(store.retryPersistence())
         XCTAssertEqual(store.sources.map(\.id), [source.id])
         XCTAssertFalse(store.invalidArchive)
+        XCTAssertEqual(WorkspaceHealthIssues(news: store, at: .now).total, 0)
         XCTAssertFalse(store.aiSettings.enabled)
         XCTAssertEqual(client.requestCount, 0)
     }

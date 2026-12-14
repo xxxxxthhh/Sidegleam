@@ -259,11 +259,13 @@ final class ResearchDailyPollingTests: XCTestCase {
         let retryTime = now + day + 300
         session.retry(at: retryTime)
         XCTAssertTrue(session.busy)
+        XCTAssertEqual(WorkspaceHealthIssues(research: session, at: retryTime).research, 1)
         session.retry(at: retryTime)
         session.tick(retryTime + 1)
         await session.currentCheck?.value
         XCTAssertEqual(requests, [url, url])
         XCTAssertEqual(session.next, retryTime + day)
+        XCTAssertEqual(WorkspaceHealthIssues(research: session, at: retryTime).research, 0)
         XCTAssertEqual(session.reviewID, reviewID)
         XCTAssertFalse(session.isCurrent(reviewed, address: url, reviewID: reviewID))
         XCTAssertTrue(session.updated)

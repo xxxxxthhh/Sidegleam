@@ -39,11 +39,15 @@ import Testing
             daily.start(Array(rows.prefix(2)), store: store)
             await daily.tick(clock.now)?.value
             #expect(daily.conflicts.map(\.symbol) == [rows[1].symbol])
+            #expect(WorkspaceHealthIssues(historyDaily: daily, at: clock.now).earningsTasks == [.daily(failed: false, conflicts: true, running: true)])
             clock.now += 86400
             await daily.tick(clock.now)?.value
             #expect(daily.conflicts == [rows[1], rows[0]].map { .init(symbol: $0.symbol, day: $0.day) })
+            let ended = WorkspaceHealthIssues(historyDaily: daily, at: clock.now)
+            #expect(ended.total == 1 && ended.earningsTasks.first?.running == false)
             daily.start([rows[0]], store: store)
             #expect(daily.conflicts.isEmpty && daily.active)
+            #expect(WorkspaceHealthIssues(historyDaily: daily, at: clock.now).total == 0)
             daily.stop()
         }
     }
@@ -68,6 +72,7 @@ import Testing
             clock.now += 86400
             await daily.tick(clock.now)?.value
             #expect(daily.reason == .exhausted && !daily.active)
+            #expect(WorkspaceHealthIssues(historyDaily: daily, at: clock.now).total == 0)
             #expect(calls == [rows[0].symbol, rows[1].symbol, rows[1].symbol, rows[1].symbol])
             #expect(store.historyArchive.count == 1)
         }

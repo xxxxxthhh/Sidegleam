@@ -48,6 +48,7 @@ final class EarningsPollingTests: XCTestCase {
         watch = ["DEF"]
         session.tick(now.addingTimeInterval(40000))
         XCTAssertEqual(session.halt, .removed)
+        XCTAssertEqual(WorkspaceHealthIssues(earnings: session, at: now).total, 0)
         XCTAssertEqual(reads, 3)
     }
 
@@ -65,8 +66,10 @@ final class EarningsPollingTests: XCTestCase {
         })
         for error in [EarningsFetchError.malformed, .rateLimited] {
             session.start(["ABC", "DEF"], calendar: calendar, now: now)
+            XCTAssertEqual(WorkspaceHealthIssues(earnings: session, at: now).total, 0)
             await session.waitForBatch()
             XCTAssertEqual(session.halt, .provider(error))
+            XCTAssertEqual(WorkspaceHealthIssues(earnings: session, at: now).total, 1)
             XCTAssertEqual(calendar.events, original)
             XCTAssertFalse(session.active)
             session.tick(now.addingTimeInterval(7200))
@@ -122,6 +125,7 @@ final class EarningsPollingTests: XCTestCase {
         await session.waitForBatch()
         XCTAssertEqual(reads, 1)
         XCTAssertEqual(sent, original)
+        XCTAssertEqual(WorkspaceHealthIssues(earnings: session, at: later).earnings, 1)
         XCTAssertEqual(session.stopped, original)
         XCTAssertTrue(session.canResume)
         session.resume(["ABC", "DEF"], now: later)
@@ -136,6 +140,7 @@ final class EarningsPollingTests: XCTestCase {
         XCTAssertTrue(session.stopped.isEmpty)
         XCTAssertEqual(session.next, later + 3600)
         XCTAssertEqual(calendar.events.map { $0.symbol }.sorted(), ["ABC", "DEF"])
+        XCTAssertEqual(WorkspaceHealthIssues(earnings: session, at: later).earnings, 0)
     }
 
     func testStopDuringResponseCannotCommitOrSendNextSymbol() async {

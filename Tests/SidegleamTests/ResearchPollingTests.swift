@@ -58,6 +58,7 @@ final class ResearchPollingTests: XCTestCase {
             session.tick(now.addingTimeInterval(3600))
             await session.currentCheck?.value
             XCTAssertEqual(session.paused, .inconsistent)
+            XCTAssertEqual(WorkspaceHealthIssues(research: session, at: now).total, 1)
             XCTAssertEqual(session.latest?.content, first.content)
             XCTAssertEqual(session.latest?.exportedAt, first.exportedAt)
             session.tick(now.addingTimeInterval(9000))
@@ -72,8 +73,10 @@ final class ResearchPollingTests: XCTestCase {
         session.tick(now.addingTimeInterval(3600))
         await session.currentCheck?.value
         XCTAssertEqual(session.paused, .failed)
+        XCTAssertEqual(WorkspaceHealthIssues(research: session, at: now).total, 1)
         XCTAssertNotNil(session.latest)
         session.stop()
+        XCTAssertEqual(WorkspaceHealthIssues(research: session, at: now).total, 0)
         XCTAssertNil(session.latest)
         XCTAssertNil(session.paused)
         XCTAssertNil(session.next)
@@ -160,6 +163,7 @@ final class ResearchPollingTests: XCTestCase {
             XCTAssertFalse(session.updated)
             XCTAssertEqual(session.reviewID, id)
             XCTAssertEqual(session.address, url)
+            XCTAssertEqual(WorkspaceHealthIssues(research: session, at: now).total, 1)
         }
     }
 

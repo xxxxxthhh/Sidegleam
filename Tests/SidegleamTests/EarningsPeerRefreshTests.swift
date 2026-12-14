@@ -72,7 +72,10 @@ import Testing
                 if mode == "throttle" { #expect(session.end == .failed) }
                 else if mode != "stop" { #expect(session.end == .changed) }
             }
+            let issues = WorkspaceHealthIssues(closeRefresh: session, at: state.now)
+            #expect(issues.earningsTasks == (mode == "throttle" ? [.close(peers: true)] : []))
             session.stop()
+            #expect(WorkspaceHealthIssues(closeRefresh: session, at: state.now).total == 0)
         }
     }
 }
