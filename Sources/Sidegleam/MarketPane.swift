@@ -27,6 +27,8 @@ struct MarketPane: View {
     var monitor: ((String, String, String) -> Void)? = nil
     /// Preview only (ignored without `previewLayout`): render with Regular replay already selected when it is eligible.
     var previewReplay = false
+    /// Personal only: where the Rotate switch is remembered. Nil (Demo, previews) neither reads nor writes it.
+    var rotationPreferences: UserDefaults? = nil
     @State private var detail: CompanySnapshot?
     @State private var showResearch = false
     @State private var timer = MarketRotation()
@@ -266,9 +268,16 @@ struct MarketPane: View {
         }.padding(22)
         .companyOverlay(chinese: chinese, list: list, detail: $detail, news: news, research: research, earnings: earnings, monitor: monitor)
         .onHover { timer.hovering = $0 }
+        .onAppear {
+            if rotationPreferences != nil { timer = MarketRotation.restored(from: rotationPreferences) }
+            // A jump from another page mounts this pane without onChange(marketJump) firing.
+            if market.consumeJump() { timer.pin(at: .now) }
+        }
+        .onChange(of: timer.enabled) { MarketRotation.remember(timer.enabled, in: rotationPreferences) }
         .onChange(of: market.current) { if !market.group.global { timer.pinnedUntil = .distantPast } }
         .onChange(of: focus?.symbol) { reviewSelected = nil }
         .onChange(of: market.marketJump) {
+            _ = market.consumeJump()
             showResearch = false
             minutesSelected = false
             reviewSelected = nil

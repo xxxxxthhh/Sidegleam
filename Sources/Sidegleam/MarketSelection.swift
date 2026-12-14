@@ -49,6 +49,14 @@ struct MarketSelection: Equatable {
     mutating func focus(_ symbol: String) { indicator = nil; selections[scope] = symbol }
     mutating func show(_ group: Group) { indicator = nil; self.group = group }
     private(set) var marketJump: UUID?
+    private var consumedJump: UUID?
+
+    /// True once per explicit jump, so only the pane that first sees it pins. `marketJump` itself is never cleared.
+    mutating func consumeJump() -> Bool {
+        guard let marketJump, marketJump != consumedJump else { return false }
+        consumedJump = marketJump
+        return true
+    }
 
     static func canReveal(_ verdict: ResearchVerdict, positions: [Position]) -> Bool {
         !verdict.sample && positions.contains { $0.symbol == verdict.symbol }

@@ -267,4 +267,40 @@ import Testing
         #expect(!timer.due(at: now + 109, visible: true))
         #expect(timer.due(at: now + 110, visible: true))
     }
+
+    @Test func rememberedRotateSwitchStepsAfterTenSecondsAndNilPreferencesStayOff() throws {
+        let suite = "sidegleam.tests.rotate.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Never chosen: off, nothing written by restoring.
+        #expect(!MarketRotation.restored(from: defaults).enabled)
+        #expect(defaults.object(forKey: MarketRotation.preferenceKey) == nil)
+        // On is remembered and comes back unpinned: the rotation task (started = mount) steps after ten seconds.
+        MarketRotation.remember(true, in: defaults)
+        var back = MarketRotation.restored(from: defaults)
+        #expect(back.enabled && !back.hovering && back.pinnedUntil == .distantPast)
+        back.started = now
+        #expect(!back.due(at: now + 9.99, visible: true) && back.due(at: now + 10, visible: true))
+        // Off is remembered too.
+        MarketRotation.remember(false, in: defaults)
+        #expect(defaults.object(forKey: MarketRotation.preferenceKey) as? Bool == false)
+        #expect(MarketRotation.restored(from: defaults) == MarketRotation())
+        // Demo and previews pass nil: never on, and remembering writes nothing.
+        MarketRotation.remember(true, in: nil)
+        #expect(MarketRotation.restored(from: nil) == MarketRotation())
+    }
+
+    @Test func onlyAnExplicitJumpIsConsumedOnceToPinTheRestoredRotation() {
+        let watch = [Position(symbol: "QZAA", shares: 0, cost: nil)]
+        var market = MarketSelection()
+        let plain = market.consumeJump()
+        #expect(!plain)
+        let revealed = market.revealNews("QZAA", positions: watch)
+        let first = market.consumeJump()
+        let again = market.consumeJump()
+        #expect(revealed && first && !again)
+        let repeated = market.revealNews("QZAA", positions: watch)
+        let next = market.consumeJump()
+        #expect(repeated && next)
+    }
 }

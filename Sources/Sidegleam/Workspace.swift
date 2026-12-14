@@ -799,7 +799,8 @@ struct PersonalWorkspace: View {
                            guard list.positions.contains(where: { $0.symbol == symbol }) else { return nil }
                            return companySnapshot(symbol)
                        }, earnings: openEarnings,
-                       news: isPreview ? nil : news, monitor: isPreview ? nil : { openResearch($0, $1, monitor: $2) })
+                       news: isPreview ? nil : news, monitor: isPreview ? nil : { openResearch($0, $1, monitor: $2) },
+                       rotationPreferences: isPreview ? nil : .standard)
         case .portfolio:
             TimelineView(.periodic(from: .now, by: 30)) { time in
                 PortfolioView(chinese: chinese, positions: list.positions, quotes: list.quotes,

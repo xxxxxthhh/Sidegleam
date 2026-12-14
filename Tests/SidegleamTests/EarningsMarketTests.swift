@@ -78,9 +78,8 @@ struct EarningsMarketTests {
         #expect(!removed && market == before)
     }
 
-    @Test func freshMarketPaneRotationStartsOffSoNoPinIsNeeded() {
-        // Earnings → Markets always mounts a new MarketPane, whose onChange(marketJump) does not fire. Its fresh
-        // rotation is off, so the jumped symbol cannot rotate away; a running rotation (already mounted pane) pins 60 s.
+    @Test func jumpPinsOnlyWhenRotationIsEnabled() {
+        // A fresh pane defaults to off. A remembered switch can enable rotation before the jump is handled.
         var fresh = MarketRotation()
         #expect(!fresh.enabled)
         fresh.pin(at: now)

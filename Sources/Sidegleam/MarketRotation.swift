@@ -12,6 +12,18 @@ struct MarketRotation: Equatable {
     mutating func pin(at now: Date) {
         if enabled { pinnedUntil = now + 60 }
     }
+
+    /// Personal Markets remembers only the Rotate switch, never hover, pins or progress. Demo and previews pass nil and
+    /// neither read nor write it. A restored switch steps after the usual ten seconds; only an explicit jump pins.
+    static let preferenceKey = "sidegleam.marketRotate"
+    static func restored(from preferences: UserDefaults?) -> MarketRotation {
+        var timer = MarketRotation()
+        timer.enabled = preferences?.bool(forKey: preferenceKey) ?? false
+        return timer
+    }
+    static func remember(_ enabled: Bool, in preferences: UserDefaults?) {
+        preferences?.set(enabled, forKey: preferenceKey)
+    }
     var deadline: Date { max(started, pinnedUntil) + Self.interval }
     func due(at now: Date, visible: Bool) -> Bool {
         enabled && visible && !hovering && now >= deadline
@@ -179,8 +191,9 @@ struct MarketGroupBar: View {
     private var controls: some View {
         HStack(spacing: 10) {
             if timer.enabled { status.frame(width: 210) }
-            Toggle(chinese ? "轮播" : "Rotate", isOn: $timer.enabled).toggleStyle(.switch).controlSize(.small).fixedSize()
-                .onChange(of: timer.enabled) { timer.pinnedUntil = .distantPast }
+            // Only a click clears the pin; a jump pin set while restoring the switch on mount survives.
+            Toggle(chinese ? "轮播" : "Rotate", isOn: Binding(get: { timer.enabled }, set: { timer.enabled = $0; timer.pinnedUntil = .distantPast }))
+                .toggleStyle(.switch).controlSize(.small).fixedSize()
         }
     }
 
