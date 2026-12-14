@@ -279,7 +279,7 @@ struct NewsFeedFetcher: Sendable {
     let client: WebClient
 
     func fetch(_ source: NewsSource) async throws -> ParsedFeed {
-        let url = try NewsSource.validatedURL(source.url)
+        let url = try NewsSource.validatedFeedURL(source.url)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8", forHTTPHeaderField: "Accept")
         request.httpShouldHandleCookies = false

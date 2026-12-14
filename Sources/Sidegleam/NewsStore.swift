@@ -405,7 +405,7 @@ final class NewsStore {
     @discardableResult
     func addSource(_ raw: String) throws -> NewsSource {
         guard !invalidArchive else { throw CocoaError(.fileReadCorruptFile) }
-        let url = try NewsSource.validatedURL(raw)
+        let url = try NewsSource.validatedFeedURL(raw)
         if let existing = state.sources.first(where: { $0.url == url.absoluteString }) { return existing }
         let source = NewsSource(id: UUID().uuidString, url: url.absoluteString, title: nil, addedAt: now())
         state.sources.append(source)
@@ -616,7 +616,7 @@ final class NewsStore {
         guard loaded, !invalidArchive, storageError == nil, warning.count >= 3,
               warning.time <= date, calendar.isDate(warning.time, inSameDayAs: date),
               let source = sources.first(where: { $0.id + "|" + day == warning.id }),
-              let url = try? NewsSource.validatedURL(source.url), url.host == warning.host,
+              let url = try? NewsSource.validatedFeedURL(source.url), url.host == warning.host,
               let run = state.failures[source.id], run.count >= 3,
               run.lastFailure >= warning.time, run.lastFailure <= date else { return nil }
         return FeedRetry(warning: warning, source: source, count: run.count, lastFailure: run.lastFailure)

@@ -52,6 +52,9 @@ struct NewsView: View {
     }
     @State private var newSourceURL = ""
     @State private var addError: String?
+    @State private var showingSymbolFeed = false
+    /// Session-only template for symbol feeds; empty until the user enters one, never saved.
+    @State private var symbolTemplate = ""
     @State private var showingAISettings = false
     @State private var showingSchedule = false
     @State private var showingOverviewHistory = false
@@ -258,6 +261,14 @@ struct NewsView: View {
         .sheet(isPresented: $showingAISettings) {
             NewsAISettingsSheet(chinese: chinese, store: store, onSave: store.updateAISettings)
         }
+        .sheet(isPresented: $showingSymbolFeed) {
+            NewsSymbolFeedSheet(chinese: chinese, choices: NewsSymbolFeed.choices(positions), autoRefresh: store.autoRefresh,
+                                template: $symbolTemplate) { url in
+                let source = try store.addSource(url.absoluteString)
+                addError = nil
+                selection = .source(source.id)
+            }
+        }
     }
 
     // MARK: Sidebar
@@ -347,8 +358,11 @@ struct NewsView: View {
                     Button(t("Add", "添加"), action: addSource)
                         .disabled(newSourceURL.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                Text(t("Public feeds only. Addresses are stored locally in plain text. No tokens or query strings.", "仅限公开订阅，地址在本地明文保存。请勿填写令牌或查询参数。"))
+                Text(t("Only add public feeds you are permitted to use. Addresses, including any query parameters, are stored locally in plain text. Never include tokens, keys or account details.",
+                       "仅添加你获准使用的公开订阅。地址（含查询参数）在本地明文保存。请勿包含令牌、密钥或账号信息。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button(t("Add symbol news feed…", "添加个股新闻订阅…")) { showingSymbolFeed = true }
+                    .buttonStyle(.link).font(.caption).disabled(store.invalidArchive)
                 if let addError {
                     Text(addError).font(.caption).foregroundStyle(.red)
                 }

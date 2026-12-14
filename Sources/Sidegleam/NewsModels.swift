@@ -21,6 +21,29 @@ struct NewsSource: Codable, Identifiable, Hashable, Sendable {
         guard components.user == nil, components.password == nil, components.query == nil, components.fragment == nil else { throw NewsFeedError.invalidAddress }
         return url
     }
+
+    /// Feed addresses may also carry a short public query such as `?s=ABC&lang=en`. Parameter names that look like
+    /// credentials or account details and values containing `@` are refused. Only feed sources use this; AI endpoints,
+    /// article links and other addresses keep `validatedURL`, which accepts no query.
+    static func validatedFeedURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed), let query = components.percentEncodedQuery else { return try validatedURL(trimmed) }
+        var base = components
+        base.percentEncodedQuery = nil
+        _ = try validatedURL(base.string ?? "")
+        guard query.utf8.count <= 256, let items = components.queryItems, (1...8).contains(items.count),
+              items.allSatisfy(publicParameter), let url = components.url else { throw NewsFeedError.privateQuery }
+        return url
+    }
+
+    private static let privateNames: Set<String> = ["key", "auth", "sig", "sid", "pwd", "pass", "user", "uid", "email", "login", "jwt"]
+    private static let privateParts = ["token", "secret", "passw", "apikey", "accesskey", "signature", "credential", "session", "oauth", "authorization", "authkey", "accessid"]
+
+    private static func publicParameter(_ item: URLQueryItem) -> Bool {
+        let name = item.name.lowercased().filter { $0 != "-" && $0 != "_" && $0 != "." }
+        return (1...32).contains(item.name.count) && (item.value?.count ?? 0) <= 128 && item.value?.contains("@") != true
+            && !privateNames.contains(name) && !privateParts.contains(where: name.contains)
+    }
 }
 
 /// One story parsed from a feed. The identifier is derived from feed data, never from a model.
@@ -171,6 +194,9 @@ extension NewsState {
 enum NewsFeedError: Error, Equatable, Sendable {
     case invalidAddress
     case notHTTPS
+    case privateQuery
+    case template
+    case symbol
     case httpStatus(Int)
     case emptyResponse
     case tooLarge
@@ -185,6 +211,12 @@ enum NewsFeedError: Error, Equatable, Sendable {
             return chinese ? "地址无效。" : "The address is not valid."
         case .notHTTPS:
             return chinese ? "只支持 HTTPS 地址。" : "Only HTTPS addresses are supported."
+        case .privateQuery:
+            return chinese ? "查询参数需简短公开，最多 8 个；不接受令牌、密钥、会话、签名、账号或邮箱类参数。" : "Query parameters must be short and public, at most 8. Tokens, keys, sessions, signatures, accounts and email addresses are not accepted."
+        case .template:
+            return chinese ? "模板须为 HTTPS 地址，并在主机名之后的路径或查询中恰好包含一个 {symbol}。" : "The template must be an HTTPS address with exactly one {symbol} in its path or query, after the host."
+        case .symbol:
+            return chinese ? "代码仅可包含字母、数字及 . - =（可用 ^ 开头），最长 16 个字符。" : "Codes may use letters, digits and . - = (optionally starting with ^), up to 16 characters."
         case .httpStatus(let code):
             return chinese ? "服务器返回 HTTP \(code)。" : "The server returned HTTP \(code)."
         case .emptyResponse:
