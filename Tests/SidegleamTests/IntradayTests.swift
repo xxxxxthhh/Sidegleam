@@ -1,0 +1,242 @@
+import Foundation
+import Testing
+@testable import Sidegleam
+
+private func instant(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+private func stock(_ symbol: String = "AAPL", zone: String = "America/New_York",
+                   receipt: String = "2026-12-11T21:01:00Z") -> QuoteHistory {
+    QuoteHistory(symbol: symbol, currency: "USD", timezone: zone,
+                 bars: [.init(day: "2026-12-10", close: 98), .init(day: "2026-12-11", close: 100)],
+                 fetchedAt: instant(receipt))
+}
+private func minute(_ at: String, _ price: String = "103") -> Data {
+    Data("""
+    {"status":"ok","meta":{"symbol":"AAPL","currency":"USD"},"values":[{"datetime":"\(at)","close":"\(price)"}]}
+    """.utf8)
+}
+private func response(_ code: Int = 200) -> HTTPURLResponse {
+    HTTPURLResponse(url: URL(string: "https://example.invalid")!, statusCode: code, httpVersion: nil, headerFields: nil)!
+}
+
+struct IntradayTests {
+    private func sequence(_ rows: [(String, String)]) -> Data {
+        let content = rows.map { time, close in
+            #"{"datetime":"2026-12-11 \#(time):00","close":"\#(close)"}"#
+        }.joined(separator: ",")
+        return Data(#"{"status":"ok","meta":{"symbol":"AAPL","currency":"USD"},"values":[\#(content)]}"#.utf8)
+    }
+
+    @Test func minutesDoNotBridgeGapsOrEarlierSegments() throws {
+        let now = instant("2026-12-11T21:05:00Z")
+        let data = sequence([("21:05","104"), ("21:04","103"), ("21:03","nan"), ("21:01","101"), ("21:00","100"), ("20:59","97")])
+        let live = try TickSource.extended.decode(data, response: response(), history: stock(), now: now)
+        #expect(live.minutes.map(\.price) == [100, 101, 103, 104])
+        #expect(live.minutes.map(\.run) == [0, 0, 1, 1])
+        #expect(live.nearestMinute(to: now - 120) == nil)
+        #expect(live.nearestMinute(to: now - 50)?.price == 103)
+        #expect(live.price == live.minutes.last?.price)
+        #expect(!live.valid(for: stock(), at: now + 1201))
+        #expect(!live.valid(for: stock("MSFT"), at: now))
+    }
+
+    @Test func shorterResponseRetainsPrefixAndOwnsCorrectionsAndGaps() throws {
+        let now = instant("2026-12-11T21:06:00Z")
+        let old = try TickSource.extended.decode(sequence([("21:04","104"), ("21:03","103"), ("21:02","102"),
+            ("21:01","101"), ("21:00","100")]), response: response(), history: stock(), now: now - 120)
+        let latest = try TickSource.extended.decode(sequence([("21:06","107"), ("21:05","106"), ("21:03","105")]),
+            response: response(), history: stock(), now: now)
+        let joined = latest.retainingEarlierMinutes(from: old, history: stock(), at: now)
+        #expect(joined.minutes.map(\.price) == [100, 101, 102, 105, 106, 107])
+        #expect(joined.minutes.map(\.run) == [0, 0, 0, 0, 1, 1])
+        #expect(joined.nearestMinute(to: now - 120) == nil)
+        #expect(joined.price == 107 && joined.timestamp == now && joined.base == 100)
+        let corrected = try TickSource.extended.decode(sequence([("21:06","108")]), response: response(), history: stock(), now: now)
+        let revised = corrected.retainingEarlierMinutes(from: joined, history: stock(), at: now)
+        #expect(revised.minutes.map(\.price) == [100, 101, 102, 105, 106, 108])
+        #expect(!revised.valid(for: stock(), at: now + 1201))
+    }
+
+    @Test func retainedMorningIsSeparateAndReferenceChangesResetHistory() throws {
+        let history = stock(zone: "Asia/Hong_Kong", receipt: "2026-12-10T10:00:00Z")
+        let now = instant("2026-12-11T05:02:00Z")
+        let latest = try TickSource.minute.decode(sequence([("05:02","105")]), response: response(), history: history, now: now)
+        func joined(_ time: Date, symbol: String = "AAPL", currency: String = "USD", base: Double = 98) -> IntradayQuote {
+            let old = IntradayQuote(symbol: symbol, currency: currency, price: 101, timestamp: time, phase: .regular,
+                                    base: base, minutes: [MinutePoint(time: time, price: 101, run: 0)])
+            return latest.retainingEarlierMinutes(from: old, history: history, at: now)
+        }
+        #expect(joined(now - 120).minutes.map(\.run) == [0, 1])
+        let both = joined(instant("2026-12-11T03:59:00Z"))
+        #expect(both.minutes.map(\.run) == [0, 1])
+        #expect(both.lunchBreak?.duration == 3600)
+        #expect(both.timestamp == now && both.price == 105)
+        #expect(joined(instant("2026-12-11T04:15:00Z")).minutes.count == 1)
+        #expect(joined(instant("2026-12-10T03:59:00Z")).minutes.count == 1)
+        #expect(joined(now - 60, symbol: "OTHER").minutes.count == 1)
+        #expect(joined(now - 60, currency: "HKD").minutes.count == 1)
+        #expect(joined(now - 60, base: 99).minutes.count == 1)
+    }
+
+    @Test func replayUsesNextLocalOpenAcrossDSTAndLimitsWeekdayOnlyMarkets() {
+        let ny = QuoteHistory(symbol: "TEST", currency: "USD", timezone: "America/New_York",
+                              bars: [.init(day: "2026-10-29", close: 100)], fetchedAt: instant("2026-10-30T19:59:00Z"))
+        // Hong Kong 2028 lies outside the HKEX calendar years, so it keeps the same-day weekday rule.
+        let hk = QuoteHistory(symbol: "TEST", currency: "HKD", timezone: "Asia/Hong_Kong",
+                              bars: [.init(day: "2028-10-26", close: 100)], fetchedAt: instant("2028-10-27T07:59:00Z"))
+        func tick(_ q: QuoteHistory) -> IntradayQuote {
+            IntradayQuote(symbol: q.symbol, currency: q.currency, price: 101, timestamp: q.fetchedAt, phase: .regular, base: 100,
+                          minutes: [MinutePoint(time: q.fetchedAt, price: 101, run: 0)])
+        }
+        let open = instant("2026-11-02T14:30:00Z")
+        #expect(tick(ny).canReviewClose(for: ny, at: open - 1))
+        #expect(!tick(ny).canReviewClose(for: ny, at: open))
+        let midnight = instant("2028-10-27T16:00:00Z")
+        #expect(tick(hk).canReviewClose(for: hk, at: midnight - 1))
+        #expect(!tick(hk).canReviewClose(for: hk, at: midnight))
+    }
+
+    @Test func morningReviewExpiresAtReopeningAndNeverBecomesLive() throws {
+        for (zone, before, lunch, reopen) in [
+            ("Asia/Hong_Kong", "03:59", "04:00", "05:00"),
+            ("Asia/Shanghai", "03:29", "03:30", "05:00"),
+            ("Asia/Tokyo", "02:29", "02:30", "03:30")
+        ] {
+            let history = stock(zone: zone, receipt: "2026-12-10T10:00:00Z")
+            let start = instant("2026-12-11T" + lunch + ":00Z")
+            let end = instant("2026-12-11T" + reopen + ":00Z")
+            let tick = try TickSource.minute.decode(sequence([(before,"103"), ("01:34","101")]),
+                                                    response: response(), history: history, now: start - 1)
+            #expect(tick.valid(for: history, at: start - 1))
+            #expect(!tick.canReviewMorning(for: history, at: start - 1))
+            for time in [start, end - 1] {
+                #expect(tick.canReviewMorning(for: history, at: time))
+                #expect(!tick.valid(for: history, at: time))
+            }
+            #expect(!tick.canReviewMorning(for: history, at: end))
+            #expect(!tick.valid(for: history, at: end))
+            #expect(!tick.canReviewMorning(for: history, at: start + 3 * 86400))
+            #expect(!tick.canReviewMorning(for: stock("OTHER", zone: zone, receipt: "2026-12-10T10:00:00Z"), at: start))
+            var missing = tick
+            missing.minutes = []
+            #expect(!missing.canReviewMorning(for: history, at: start))
+        }
+    }
+
+    @Test func asianLunchIsChartHistoryOnly() throws {
+        for (zone, before, lunch, reopen, duration) in [
+            ("Asia/Hong_Kong", "03:59", "04:00", "05:00", 3600),
+            ("Asia/Shanghai", "03:29", "03:30", "05:00", 5400),
+            ("Asia/Tokyo", "02:29", "02:30", "03:30", 3600)
+        ] {
+            let history = stock(zone: zone, receipt: "2026-12-10T10:00:00Z")
+            let now = instant("2026-12-11T" + reopen + ":00Z")
+            let rows = sequence([(reopen,"105"), (lunch,"999"), (before,"102"), ("01:32","100")])
+            let tick = try TickSource.minute.decode(rows, response: response(), history: history, now: now)
+            #expect(tick.minutes.map(\.price) == [100, 102, 105])
+            #expect(tick.minutes.map(\.run) == [0, 1, 2])
+            #expect(tick.dataGapCount == 1)
+            #expect(tick.lunchBreak?.duration == Double(duration))
+            #expect(tick.nearestMinute(to: now - 1) == nil)
+            #expect(tick.nearestMinute(to: now)?.price == 105)
+            #expect(throws: MarketFailure.invalidData) {
+                try TickSource.minute.decode(sequence([(before,"102")]), response: response(), history: history, now: now)
+            }
+        }
+    }
+
+    @Test func rejectAmbiguousAndOversizedBatches() throws {
+        let now = instant("2026-12-11T21:05:00Z")
+        for rows in [[("21:04", "103"), ("21:05", "104")], [("21:04", "103"), ("21:04", "101")],
+                     [("21:05", "0"), ("21:04", "100")], Array(repeating: ("21:04", "100"), count: 481)] {
+            #expect(throws: MarketFailure.invalidData) {
+                try TickSource.extended.decode(sequence(rows), response: response(), history: stock(), now: now)
+            }
+        }
+    }
+
+    @Test func minuteAndOvernightCredentialsNeverCross() throws {
+        let pair = OvernightKeys(id: "demo-id", secret: "demo-secret")
+        let regular = try TickSource.minute.request("AAPL:NASDAQ", key: "fixture", credentials: pair)
+        #expect(regular.url?.host == "api.twelvedata.com")
+        #expect(regular.url?.query?.contains("prepost") == false)
+        #expect(regular.url?.query?.contains("outputsize=480") == true)
+        #expect(regular.value(forHTTPHeaderField: "APCA-API-SECRET-KEY") == nil)
+        #expect(regular.value(forHTTPHeaderField: "Authorization") == "apikey fixture")
+        let overnight = try TickSource.alpaca(.overnight).request("AAPL", key: "fixture", credentials: pair)
+        #expect(overnight.url?.host == "data.alpaca.markets")
+        #expect(overnight.url?.query == "symbols=AAPL&feed=overnight")
+        #expect(overnight.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(overnight.value(forHTTPHeaderField: "APCA-API-SECRET-KEY") == pair.secret)
+        #expect(throws: MarketFailure.unauthorized) { try TickSource.alpaca(.boats).request("AAPL", key: "", credentials: nil) }
+        #expect(throws: MarketFailure.unauthorized) { try TickSource.minute.request("AAPL", key: "bad\nvalue", credentials: nil) }
+    }
+
+    @Test func rejectsEarlierSessionFutureAndNonpositiveValues() throws {
+        let now = instant("2026-12-11T21:05:00Z")
+        let valid = try TickSource.extended.decode(minute("2026-12-11 21:04:00"), response: response(), history: stock(), now: now)
+        #expect(valid.base == 100)
+        #expect(valid.changePercent == 3)
+        #expect(valid.phase == .afterHours)
+        #expect(!valid.valid(for: stock(), at: instant("2026-12-12T01:00:00Z")))
+        for bad in [minute("2026-12-11 20:59:00"), minute("2026-12-11 21:06:00"), minute("2026-12-11 21:04:00", "0")] {
+            #expect(throws: MarketFailure.invalidData) { try TickSource.extended.decode(bad, response: response(), history: stock(), now: now) }
+        }
+        #expect(throws: MarketFailure.invalidData) {
+            try TickSource.extended.decode(minute("2026-12-11 21:04:00"), response: response(), history: stock(receipt: "2026-12-11T20:59:59Z"), now: now)
+        }
+    }
+
+    @Test func premarketGraceAndPriorCloseAcrossWeekend() throws {
+        let bar = minute("2026-12-14 09:00:00")
+        let start = instant("2026-12-14T09:00:00Z")
+        #expect(throws: MarketFailure.invalidData) { try TickSource.extended.decode(bar, response: response(), history: stock(), now: start + 29) }
+        let quote = try TickSource.extended.decode(bar, response: response(), history: stock(), now: start + 30)
+        #expect(quote.phase == .preMarket)
+        #expect(quote.base == 100)
+        #expect(!quote.valid(for: stock(), at: start + 1201))
+    }
+
+    @Test func firstMinuteIsValidAtOpenAndIndexNeverEntersOvernight() throws {
+        let now = instant("2026-12-14T14:30:00Z")
+        let q = try TickSource.minute.decode(minute("2026-12-14 14:30:00"), response: response(), history: stock(), now: now)
+        #expect(q.phase == .regular)
+        var index = stock("SPX")
+        index.instrumentType = "Index"
+        let night = instant("2026-12-14T02:30:00Z")
+        #expect(RefreshOptions(night: .overnight).source(index, at: night) == nil)
+        #expect(TradingSchedule.current(index, at: night).phase == .closed)
+    }
+
+    @Test func laborDayDelayedTradeKeepsFridayBaseIntoTuesday() throws {
+        let history = QuoteHistory(symbol: "AAPL", currency: "USD", timezone: "America/New_York",
+                                   bars: [.init(day: "2026-09-04", close: 100), .init(day: "2026-09-07", close: 999)],
+                                   fetchedAt: instant("2026-09-07T21:01:00Z"))
+        let data = Data(#"{"trades":{"AAPL":{"p":102,"t":"2026-09-08T03:55:00Z"}}}"#.utf8)
+        let now = instant("2026-09-08T04:10:00Z") // Tuesday 00:10 EDT, print from Monday 23:55.
+        let tick = try TickSource.alpaca(.overnight).decode(data, response: response(), history: history, now: now)
+        #expect(tick.valid(for: history, at: now))
+        #expect(tick.base == 100)
+        #expect(tick.changePercent == 2)
+        let dates = try #require(OvernightDates.resolve(tick, history: history, at: now))
+        #expect(dates.traded == "2026-09-07 23:55")
+        #expect(dates.session == "2026-09-08")
+        #expect(dates.baseClose == "2026-09-04")
+        #expect(OvernightDates.resolve(tick, history: history, at: now + 1200) == dates)
+        #expect(OvernightDates.resolve(tick, history: history, at: now + 1201) == nil)
+        #expect(TradingSchedule.current(history, at: instant("2026-09-07T03:55:00Z")).phase == .closed)
+    }
+
+    @Test func overnightUsesLastCompletedTradingDay() throws {
+        let data = Data(#"{"trades":{"AAPL":{"p":95.5,"t":"2026-12-14T02:15:00.123456789Z"}}}"#.utf8)
+        let now = instant("2026-12-14T02:30:00Z")
+        let q = try TickSource.alpaca(.overnight).decode(data, response: response(), history: stock(), now: now)
+        #expect(q.phase == .overnight)
+        #expect(q.base == 100)
+        #expect(q.changePercent == -4.5)
+        #expect(q.valid(for: stock(), at: now + 600))
+        #expect(!q.valid(for: stock(), at: now + 1201))
+        #expect(RefreshOptions().source(stock(), at: now) == nil)
+        #expect(RefreshOptions(night: .overnight).source(stock(), at: now) == .alpaca(.overnight))
+        #expect(throws: MarketFailure.invalidData) { try TickSource.alpaca(.boats).decode(data, response: response(), history: stock("MSFT"), now: now) }
+    }
+}
