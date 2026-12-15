@@ -60,10 +60,13 @@ struct NewsItem: Codable, Identifiable, Hashable, Sendable {
     var revisionBaseID: String? = nil
 
     /// Only web links are opened.
-    var openableURL: URL? {
+    var openableURL: URL? { Self.openableURL(link) }
+
+    /// The single rule for opening stored links: `http`/`https` with a non-empty host.
+    static func openableURL(_ link: String?) -> URL? {
         guard let link, let url = URL(string: link),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              url.host != nil else { return nil }
+              let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 }

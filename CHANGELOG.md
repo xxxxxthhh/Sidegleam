@@ -4,7 +4,7 @@
 
 - **Markets** remembers the Rotate switch on this Mac. Returning starts a ten-second interval. Opening a symbol from News, Earnings, a price alert or Research pins it for a minute when rotation is enabled. Market import suggests input formats and lets you review symbols and holdings offline.
 - **Quotes and portfolios** support FX and crypto pairs, session-aware refresh, intraday estimates, exchange calendars, benchmarks and currency-specific contributions. See [market data limits](docs/Markets.md) and [portfolio calculations](docs/Portfolio.md).
-- **News** supports public feed queries and multiple watchlist symbols per template. Review addresses before saving. Refresh runs up to six feed requests at a time. Search, saved stories and optional session refresh work without AI. Ranking and [briefings](docs/Briefings.md) require separate choices.
+- **News** supports public feed queries and multiple watchlist symbols per template. Review addresses before saving. The reader, bookmarks and ranked events skip links without a host. Refresh runs up to six feed requests at a time. Search, saved stories and optional session refresh work without AI. Ranking and [briefings](docs/Briefings.md) require separate choices.
 - **Tasks** adds quick entry and progress on the overview. Apple Reminders can remember a list selection locally. Confirm the scope after connecting. Writes require separate consent.
 - **Earnings and research** add reaction windows, peer comparisons, estimate snapshots, local notes and links between companies and related stories.
 - **Alerts** adds breakout rules, earnings and research changes, important news and feed failures. Notification controls and history are shared across rules.

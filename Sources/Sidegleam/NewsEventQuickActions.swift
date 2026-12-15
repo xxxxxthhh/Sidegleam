@@ -28,10 +28,9 @@ enum NewsEventQuickAction {
     }
 
     /// First member in displayed order with an http(s) link and a non-empty host.
-    @MainActor static func firstSource(_ event: NewsRankedEvent) -> Source? {
+    static func firstSource(_ event: NewsRankedEvent) -> Source? {
         for member in event.members {
-            guard let raw = member.link, let url = URL(string: raw).flatMap(NewsView.webURL),
-                  let host = url.host else { continue }
+            guard let url = NewsItem.openableURL(member.link), let host = url.host else { continue }
             return Source(url: url, host: host, sourceTitle: member.sourceTitle)
         }
         return nil
@@ -59,8 +58,8 @@ enum NewsStoryQuickAction {
     }
 
     /// A Saved row acts on its own snapshot, never on the current feed entry with the same ID.
-    @MainActor static func saved(_ saved: SavedNewsItem) -> State {
-        State(bookmark: saved, url: saved.link.flatMap { URL(string: $0) }.flatMap(NewsView.webURL))
+    static func saved(_ saved: SavedNewsItem) -> State {
+        State(bookmark: saved, url: NewsItem.openableURL(saved.link))
     }
 }
 

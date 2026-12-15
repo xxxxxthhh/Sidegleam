@@ -203,8 +203,11 @@ final class NewsFeedParserTests: XCTestCase {
             NewsItem(id: "x", sourceID: "s", sourceTitle: "S", title: "T", link: link, published: nil, snippet: "")
         }
         XCTAssertNotNil(item("https://example.com/a").openableURL)
+        XCTAssertNotNil(NewsItem.openableURL("http://example.com/a"))
         XCTAssertNil(item("javascript:alert(1)").openableURL)
         XCTAssertNil(item("file:///etc/passwd").openableURL)
+        XCTAssertNil(NewsItem.openableURL("https:///no-host"))
+        XCTAssertNil(NewsItem.openableURL("not a url"))
         XCTAssertNil(item(nil).openableURL)
     }
 
@@ -606,8 +609,6 @@ final class NewsStoreTests: XCTestCase {
         store.saveStory(member("Replacement"))
         XCTAssertFalse(store.removeSaved(original))
         XCTAssertEqual(try persistence.load().saved.first?.title, "Replacement")
-        XCTAssertNil(NewsView.webURL(URL(fileURLWithPath: "/tmp/example")))
-        XCTAssertNil(NewsView.webURL(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
     }
 
     func testEventBookmarkBusyWriterDoesNotLoseSavedEvent() throws {
