@@ -337,11 +337,18 @@ struct Overview: View {
                         LabeledContent(history.symbol == CurrencyPair.gold ? t("Troy ounces", "金衡盎司") : history.isPair ? t("Base units", "基础币数量") : t("Shares", "股数"), value: position.shares.formatted())
                         LabeledContent(history.isPair ? t("Cost per unit", "单位成本") : t("Cost per share", "每股成本"), value: position.cost?.formatted() ?? "—")
                     }
-                } else if let history = quotes[symbol], MarketData.coversSessionDaily(history, at: now) {
-                    // Session calendar: placeholders only or an invalid latest real close. No earlier session is shown instead.
-                    Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+                } else {
+                    if list.isRefreshing {
+                        ProgressView(t("Updating watchlist…", "正在更新自选行情…"))
+                    } else if let failure = list.dailyFailures[symbol] {
+                        Label(failure.dailyLabel(chinese), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    } else if [.missingKey, .keyError, .denied, .rateLimited, .diskError].contains(list.status) {
+                        Text(MarketPane.statusText(list, chinese: chinese)).foregroundStyle(.secondary)
+                    } else {
+                        Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+                    }
                 }
-                Button(t("Open in Markets", "在行情中查看")) { market.reveal(symbol); page = .markets }
+                Button(t("Open in Markets", "在行情中查看")) { market.jump(to: symbol); page = .markets }
             case .story(let item):
                 Text(item.title).font(.title2.bold())
                 Text(item.sourceTitle).foregroundStyle(.secondary)
@@ -362,6 +369,6 @@ struct Overview: View {
                 }
             }
             Spacer(minLength: 0)
-        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(.regularMaterial)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(nsColor: .windowBackgroundColor))
     }
 }
