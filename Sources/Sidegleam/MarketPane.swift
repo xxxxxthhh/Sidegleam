@@ -1,6 +1,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct WatchlistReadWarning: View {
+    let chinese: Bool
+
+    var body: some View {
+        Label(chinese ? "无法读取自选列表。原文件已保留，暂时无法添加或导入标的。"
+                      : "The watchlist could not be read. The original file was left unchanged. Add and Import are disabled.",
+              systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct MarketPane: View {
     @Environment(\.marketAppearance) private var appearance
     let chinese: Bool
@@ -235,8 +246,7 @@ struct MarketPane: View {
                                     quote(q, position: position, last: last, now: previewLayout == nil ? tick.date : q.fetchedAt)
                                 }
                             } else {
-                                ContentUnavailableView(tr("Waiting for prices", "等待行情"), systemImage: "chart.xyaxis.line",
-                                    description: Text(list.dailyFailures[position.symbol]?.dailyLabel(chinese) ?? tr("Set a Twelve Data key, then refresh. No sample prices are used here.", "请设置 Twelve Data 密钥并刷新。个人空间不使用模拟价格。")))
+                                unpriced(position.symbol)
                             }
                         }.padding(18).frame(width: max(0, area.size.width - sidebar - 16), alignment: .leading)
                             .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -249,6 +259,8 @@ struct MarketPane: View {
                 } actions: {
                     Button(tr("Show all markets", "显示全部市场")) { market.select(nil, markets: markets, now: .now, all: true) }
                 }
+            } else if list.damaged {
+                WatchlistReadWarning(chinese: chinese).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label(tr("Start your watchlist", "建立你的自选列表"), systemImage: "chart.line.uptrend.xyaxis")
@@ -256,7 +268,7 @@ struct MarketPane: View {
                     Text(tr("Add a symbol or preview a local portfolio JSON. Shares and cost stay on this Mac.", "添加标的或预览本地持仓 JSON。股数和成本仅存储在此 Mac 上。"))
                 } actions: {
                     Button(tr("Add a symbol", "添加标的")) { editing = Position(symbol: "", shares: 0, cost: nil) }
-                        .buttonStyle(.borderedProminent).disabled(list.damaged)
+                        .buttonStyle(.borderedProminent)
                 }
             }
             HStack {
@@ -318,7 +330,7 @@ struct MarketPane: View {
                 if changed {
                     automatic = false
                     market.reconcile(list.positions, quotes: list.quotes)
-                    market.reveal(value.symbol)
+                    market.jump(to: value.symbol)
                 } else if market.indicator == nil { market.focus(value.symbol) }
             }
         }
@@ -355,6 +367,26 @@ struct MarketPane: View {
         } message: { Text(error ?? "") }
         .confirmationDialog(tr("Remove position and cached prices?", "移除该持仓和缓存行情？"), isPresented: Binding(get: { erase != nil }, set: { if !$0 { erase = nil } }), titleVisibility: .visible, presenting: erase) { item in
             Button(tr("Remove ", "移除 ") + item.id, role: .destructive) { save(list.positions.filter { $0.id != item.id }) }
+        }
+    }
+
+    @ViewBuilder private func unpriced(_ symbol: String) -> some View {
+        if list.isRefreshing {
+            ProgressView(tr("Updating watchlist…", "正在更新自选行情…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView {
+                Label(tr("No daily prices yet", "暂无日线行情"), systemImage: "chart.xyaxis.line")
+            } description: {
+                if previewLayout != nil {
+                    Text(tr("This offline preview only includes sample prices.", "离线预览仅提供示例行情。"))
+                } else if [.missingKey, .keyError, .denied].contains(list.status) {
+                    Text(tr("Check Twelve Data in Sources, then refresh.", "请在「数据源」中检查 Twelve Data 设置，然后刷新。"))
+                } else if list.dailyFailures[symbol] == nil && list.status != .rateLimited && list.status != .diskError {
+                    Text(tr("Refresh all to request prices for your watchlist. Set up a Twelve Data key in Sources if needed.",
+                            "点击「全部刷新」获取自选行情。首次使用可在「数据源」中设置 Twelve Data 密钥。"))
+                }
+            }
         }
     }
 

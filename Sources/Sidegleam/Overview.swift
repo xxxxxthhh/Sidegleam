@@ -44,12 +44,13 @@ struct Overview: View {
         }
         return Array(news.items(for: nil).prefix(40))
     }
-    private func card<Content: View>(_ tab: SectionID, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func card<Content: View>(_ tab: SectionID, note: String = "", @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: tab == .portfolio ? 7 : 12) {
             HStack {
                 Button { page = tab } label: {
                     HStack {
                         Label(tab.title(chinese), systemImage: tab.icon).font(.headline)
+                        if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
                         Spacer()
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
@@ -114,9 +115,12 @@ struct Overview: View {
 
     private var markets: some View {
         card(.markets) {
-            if positions.isEmpty {
-                Button(t("Add a symbol", "添加自选标的")) { page = .markets }.buttonStyle(.borderedProminent)
-                Text(t("Start in Markets with a symbol or a positions file.", "前往行情页添加代码或导入持仓。"))
+            if list.damaged {
+                WatchlistReadWarning(chinese: chinese)
+            } else if positions.isEmpty {
+                Button(t("Open Markets", "前往行情页")) { page = .markets }.buttonStyle(.borderedProminent)
+                Text(t("Add a symbol or import positions. You can build a watchlist without an API key.",
+                       "添加标的或导入持仓。建立自选列表无需 API 密钥。"))
                     .foregroundStyle(.secondary)
             } else {
                 TimelineView(.periodic(from: .now, by: 30)) { tick in
@@ -204,20 +208,60 @@ struct Overview: View {
 
     private var portfolio: some View {
         let analysis = PortfolioAnalysis.snapshot(positions: positions, quotes: quotes)
-        return card(.portfolio) {
-            if analysis.segments.isEmpty { Text(t("No priced positions yet", "暂无已报价持仓")).foregroundStyle(.secondary) }
-            ScrollView {
-                ForEach(analysis.segments) { segment in
-                    HStack {
-                        Text(segment.currency).bold()
-                        Spacer()
-                        Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
-                        Text(segment.gain.map { String(format: "%+.2f", $0) } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+        let coverage = analysis.valuationCoverage
+        let currencies = analysis.segments.count
+        let excluded = analysis.unassigned.count
+        var notes: [String] = []
+        if currencies > 1 { notes.append(t("\(currencies) currencies", "\(currencies) 个币种")) }
+        if excluded > 0 { notes.append(t("Unassigned: \(excluded)", "未归入币种 \(excluded) 笔")) }
+        return card(.portfolio, note: notes.joined(separator: " · ")) {
+            if list.damaged {
+                Text(t("Holdings unavailable", "暂时无法读取持仓")).foregroundStyle(.secondary)
+            } else if coverage.total == 0 {
+                Text(t("No open positions", "暂无持仓")).foregroundStyle(.secondary)
+            } else if coverage.priced == 0 {
+                Text(t("No holdings could be valued", "暂无可估值的持仓")).foregroundStyle(.orange)
+            } else {
+                ScrollView {
+                    ForEach(analysis.segments) { segment in
+                        let days = segment.latestDays
+                        let day = days.count > 1 ? t("Mixed dates", "多个日期") : (days.first ?? "—")
+                        let count = segment.holdings.count
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(segment.currency).bold()
+                                Text(t("Daily · ", "日线 · ") + day).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            portfolioAmount(t("Net value", "净市值"), amount: segment.netValue,
+                                            included: segment.pricedCount, total: count)
+                            portfolioAmount(t("Unrealized P&L", "浮动盈亏"), amount: segment.gain,
+                                            included: segment.gainCount, total: count, signed: true,
+                                            missingCost: segment.pricedCount > 0 && segment.costCount == 0)
+                        }
                     }
                 }
             }
-            if !analysis.unassigned.isEmpty { Text(t("Partial coverage", "仅涵盖部分持仓")).foregroundStyle(.orange) }
         }
+    }
+
+    private func portfolioAmount(_ title: String, amount: Double?, included: Int, total: Int,
+                                 signed: Bool = false, missingCost: Bool = false) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(Self.coverageLabel(title, included: included, total: total, chinese: chinese))
+                .font(.caption).foregroundStyle(included < total ? Color.orange : .secondary)
+            if let amount {
+                Text(amount.formatted(.number.precision(.fractionLength(2)).sign(strategy: signed ? .always() : .automatic)))
+                    .font(.title3.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            } else {
+                Text(missingCost ? t("No cost", "缺少成本") : "—").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    nonisolated static func coverageLabel(_ title: String, included: Int, total: Int, chinese: Bool) -> String {
+        guard included < total else { return title }
+        return title + (chinese ? " · 计入 \(included)/\(total) 笔" : " · \(included)/\(total) lots")
     }
 
     private var stories: some View {
@@ -313,7 +357,7 @@ struct Overview: View {
             case .story(let item): storyDetail(item)
             }
             Spacer(minLength: 0)
-        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(.regularMaterial)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(nsColor: .windowBackgroundColor))
     }
 
     @ViewBuilder private func stockDetail(_ symbol: String) -> some View {
@@ -333,11 +377,18 @@ struct Overview: View {
                 LabeledContent(history.symbol == CurrencyPair.gold ? t("Troy ounces", "金衡盎司") : history.isPair ? t("Base units", "基础币数量") : t("Shares", "股数"), value: position.shares.formatted())
                 LabeledContent(history.isPair ? t("Cost per unit", "单位成本") : t("Cost per share", "每股成本"), value: position.cost?.formatted() ?? "—")
             }
-        } else if let history = quotes[symbol], MarketData.coversSessionDaily(history, at: now) {
-            // Session calendar: placeholders only or an invalid latest real close. No earlier session is shown instead.
-            Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+        } else {
+            if list.isRefreshing {
+                ProgressView(t("Updating watchlist…", "正在更新自选行情…"))
+            } else if let failure = list.dailyFailures[symbol] {
+                Label(failure.dailyLabel(chinese), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if [.missingKey, .keyError, .denied, .rateLimited, .diskError].contains(list.status) {
+                Text(MarketPane.statusText(list, chinese: chinese)).foregroundStyle(.secondary)
+            } else {
+                Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+            }
         }
-        Button(t("Open in Markets", "在行情中查看")) { market.reveal(symbol); page = .markets }
+        Button(t("Open in Markets", "在行情中查看")) { market.jump(to: symbol); page = .markets }
     }
 
     @ViewBuilder private func storyDetail(_ item: NewsItem) -> some View {

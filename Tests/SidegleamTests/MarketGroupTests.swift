@@ -5,6 +5,23 @@ import Testing
 @MainActor struct MarketGroupTests {
     private let now = ISO8601DateFormatter().date(from: "2026-12-12T16:00:00Z")!
 
+    @Test func jumpToNewUnpricedSymbolLeavesFiltersAndPinsOnce() throws {
+        let list = try Watchlist.syntheticGroups()
+        var view = MarketSelection()
+        view.show(.stocks)
+        view.select(.city(.newYork), markets: MarketSelection.representatives(list.positions, list.quotes), now: now)
+        view.inspect("AAPL")
+        let added = Position(symbol: "NEW:TSX", shares: 0)
+        let positions = list.positions + [added]
+        view.reconcile(positions, quotes: list.quotes, now: now)
+        view.jump(to: added.symbol)
+        #expect(view.selected == added.symbol && view.indicator == nil && view.showAll && view.group == .all)
+        #expect(view.members(positions, quotes: list.quotes).contains(added))
+        let first = view.consumeJump()
+        let second = view.consumeJump()
+        #expect(first && !second)
+    }
+
     @Test func groupsRememberFocusWithoutLeakingTheEquityZone() throws {
         let list = try Watchlist.syntheticGroups()
         let positions = list.positions, quotes = list.quotes

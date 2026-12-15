@@ -99,7 +99,8 @@ struct MarketSelection: Equatable {
         return jump(to: symbol)
     }
 
-    private mutating func jump(to symbol: String) -> Bool {
+    @discardableResult
+    mutating func jump(to symbol: String) -> Bool {
         reveal(symbol)
         marketJump = UUID()
         return true

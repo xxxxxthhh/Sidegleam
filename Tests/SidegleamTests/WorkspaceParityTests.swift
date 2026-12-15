@@ -14,6 +14,43 @@ struct BoardLayoutTests {
         }
     }
 
+    @Test func dailyGainCoverageDistinguishesMissingCostFromBreakEven() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let quotes = ["AAA", "BBB"].map {
+            QuoteHistory(symbol: $0, currency: "USD", timezone: "America/New_York",
+                         bars: [DailyPrice(day: "2023-11-13", close: 10)], fetchedAt: now)
+        }
+        for cost in [nil, 10.0] {
+            let positions = [Position(symbol: "AAA", shares: 1, cost: 10), Position(symbol: "BBB", shares: 1, cost: cost),
+                             Position(symbol: "OTHER", shares: 1)]
+            let prices = Dictionary(uniqueKeysWithValues: quotes.map { ($0.symbol, $0) })
+            let summary = PortfolioAnalysis.snapshot(positions: positions, quotes: prices, now: now)
+            let usd = try #require(summary.segments.first)
+            #expect(usd.netValue == 20 && usd.gain == 0 && summary.unassigned.count == 1)
+            let net = Overview.coverageLabel("Net value", included: usd.pricedCount, total: usd.holdings.count, chinese: false)
+            #expect(net == "Net value")
+            let gain = Overview.coverageLabel("浮动盈亏", included: usd.gainCount, total: usd.holdings.count, chinese: true)
+            #expect(gain == (cost == nil ? "浮动盈亏 · 计入 1/2 笔" : "浮动盈亏"))
+        }
+    }
+
+    @Test func valuationCoverageCountsUnassignedAndUnpricedLots() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let watched = Position(symbol: "WATCH", shares: 0, cost: nil)
+        let held = Position(symbol: "HELD", shares: -2, cost: nil)
+        let missing = Position(symbol: "OTHER", shares: 1, cost: nil)
+        let empty = PortfolioAnalysis.snapshot(positions: [watched], quotes: [:], now: now)
+        #expect(empty.valuationCoverage.total == 0)
+        let quotes = ["HELD": QuoteHistory(symbol: "HELD", currency: "USD", timezone: "America/New_York",
+                                           bars: [], fetchedAt: now)]
+        let none = PortfolioAnalysis.snapshot(positions: [held, missing], quotes: quotes, now: now)
+        #expect(none.valuationCoverage.priced == 0 && none.valuationCoverage.total == 2)
+        let bar = DailyPrice(day: "2023-11-13", close: 10)
+        let priced = QuoteHistory(symbol: "HELD", currency: "USD", timezone: "America/New_York", bars: [bar], fetchedAt: now)
+        let some = PortfolioAnalysis.snapshot(positions: [held, missing, watched], quotes: ["HELD": priced], now: now)
+        #expect(some.valuationCoverage.priced == 1 && some.valuationCoverage.total == 2)
+    }
+
     @Test func fullWatchlistSnapshotMatchesDailyValuation() throws {
         let positions = (0..<100).map { Position(symbol: "F" + String($0), shares: Double($0 + 1), cost: 80) }
         var calendar = Calendar(identifier: .gregorian)

@@ -3,6 +3,21 @@ import Testing
 @testable import Sidegleam
 
 struct MarketBoardTests {
+    @Test func saveFeedbackDistinguishesValidationFromStorage() {
+        var draft = PositionDraft(Position(symbol: "AAPL", shares: 0))
+        func message(_ error: Error, name: String = "") -> String {
+            draft.saveError(error, localName: name, chinese: false)
+        }
+        #expect(message(PositionFile.Issue.duplicate).contains("already"))
+        #expect(message(PositionFile.Issue.oversized).contains("100"))
+        #expect(message(CocoaError(.fileWriteNoPermission)).contains("save locally"))
+        #expect(message(PositionFile.Issue.invalid, name: String(repeating: "x", count: 65)).contains("local name"))
+        draft.symbol = "?"
+        #expect(message(PositionFile.Issue.invalid).contains("symbol format"))
+        draft.symbol = "^GSPC"
+        #expect(message(PositionFile.Issue.invalid).contains("watch-only"))
+    }
+
     @Test func positionDraftReviewIsBoundToDestinationAndHoldingFields() throws {
         let original = Position(symbol: "ABC", shares: -2, cost: 95, since: "2026-01-02")
         var draft = PositionDraft(original)
