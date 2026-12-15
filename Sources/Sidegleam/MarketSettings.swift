@@ -59,6 +59,28 @@ struct PositionDraft: Equatable {
                            cost: cost.isEmpty ? nil : (Double(cost) ?? .nan), since: since.isEmpty ? nil : since)
         return try PositionFile.validated([row])[0]
     }
+
+    func saveError(_ error: Error, localName: String, chinese: Bool) -> String {
+        switch error {
+        case PositionFile.Issue.duplicate:
+            return chinese ? "该代码已在自选列表中，请编辑已有标的。" : "This symbol is already on your watchlist. Edit the existing entry."
+        case PositionFile.Issue.oversized:
+            return chinese ? "自选列表最多可添加 100 个标的。" : "The watchlist can hold up to 100 symbols."
+        case PositionFile.Issue.invalid:
+            if (try? PositionFile.validated([Position(symbol: symbol, shares: 0)])) == nil {
+                return chinese ? "请检查代码格式，例如 AAPL 或 SHOP:TSX。" : "Check the symbol format, for example AAPL or SHOP:TSX."
+            }
+            do { _ = try Watchlist.checkedName(localName) } catch {
+                return chinese ? "请缩短本机名称并移除换行或控制字符。" : "Shorten the local name and remove line breaks or control characters."
+            }
+            if destination.hasPrefix("^") {
+                return chinese ? "指数仅可关注，请将数量设为零并清空成本和日期。" : "Indices are watch-only. Set units to zero and clear cost and date."
+            }
+            return chinese ? "请检查持仓数量、成本和建仓日期。" : "Check units, cost and opening date."
+        default:
+            return chinese ? "无法保存到本机。请检查存储空间和写入权限后重试。" : "Could not save locally. Check storage and write access, then retry."
+        }
+    }
 }
 
 struct PositionEditor: View {
@@ -70,7 +92,7 @@ struct PositionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: PositionDraft
     @State private var reviewed: PositionDraft?
-    @State private var failed = false
+    @State private var failure: String?
     @State private var showHolding = false
     private var symbol: String { draft.symbol }
     private var adding: Bool { original.symbol.isEmpty }
@@ -141,16 +163,19 @@ struct PositionEditor: View {
             Text(tr("Prefix an index provider code with ^. Watch only, with zero units and no cost.",
                     "指数请在数据源代码前加 ^，仅作关注，数量填零，成本留空。"))
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            if failed { Text(tr("Check symbol, local name, units, cost and opening date. Indices require zero units and no cost.", "请核对代码、本机名称、数量、成本和建仓日期。指数的数量应为零，成本留空。" )).foregroundStyle(.red) }
+            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button(tr("Cancel", "取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(tr("Save", "保存")) {
                     do {
                         try save(draft.validated(from: original, reviewed: reviewed), localName); dismiss()
-                    } catch { failed = true }
+                    } catch {
+                        if draft.hasHoldingFields { showHolding = true }
+                        failure = draft.saveError(error, localName: localName, chinese: chinese)
+                    }
                 }.keyboardShortcut(.defaultAction)
-                .disabled(draft.needsReview(from: original) && reviewed != draft)
+                .disabled(draft.destination.isEmpty || (draft.needsReview(from: original) && reviewed != draft))
             }
         }.padding(24).frame(width: 430)
         .onChange(of: symbol) { old, new in
@@ -158,7 +183,8 @@ struct PositionEditor: View {
                new.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != original.symbol,
                localName == originalName { localName = "" }
         }
-        .onChange(of: draft) { reviewed = nil; failed = false }
+        .onChange(of: draft) { reviewed = nil; failure = nil }
+        .onChange(of: localName) { failure = nil }
     }
 }
 
