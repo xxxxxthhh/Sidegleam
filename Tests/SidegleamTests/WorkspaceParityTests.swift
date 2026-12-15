@@ -42,6 +42,15 @@ struct BoardLayoutTests {
         #expect(BoardLayout.drawer(1100) == 420)
         #expect(BoardLayout.drawer(1920) == 620)
     }
+
+    @Test func quoteSummaryShowsWarningsOnlyWhenPresent() {
+        #expect(Overview.quoteSummary((0, 0, 0), chinese: false) == "0 priced")
+        #expect(Overview.quoteSummary((0, 0, 0), chinese: true) == "已报价 0")
+        #expect(Overview.quoteSummary((3, 1, 0), chinese: false) == "3 priced · 1 may be stale")
+        #expect(Overview.quoteSummary((3, 0, 2), chinese: true) == "已报价 3 · 日历有限 2")
+        #expect(Overview.quoteSummary((3, 1, 2), chinese: false) == "3 priced · 1 may be stale · 2 lack holiday calendars")
+        #expect(Overview.quoteSummary((3, 1, 2), chinese: true) == "已报价 3 · 日线可能过期 1 · 日历有限 2")
+    }
 }
 
 private actor MarketRecorder {

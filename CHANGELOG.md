@@ -8,7 +8,7 @@
 - **Tasks** adds quick entry and progress on the overview. Apple Reminders can remember a list selection locally. Confirm the scope after connecting. Writes require separate consent.
 - **Earnings and research** add reaction windows, peer comparisons, estimate snapshots, local notes and links between companies and related stories.
 - **Alerts** adds breakout rules, earnings and research changes, important news and feed failures. Notification controls and history are shared across rules.
-- **Workspace** adds responsive overview layouts, display targeting improvements and data health checks. See [privacy and storage](PRIVACY.md) for local data, provider choices and outbound requests.
+- **Workspace** adds responsive overview layouts, display targeting improvements and data health checks. The top bar groups briefings, research and data health under **Tools**. Overview shows stale quote and calendar warnings only when they apply. See [privacy and storage](PRIVACY.md) for local data, provider choices and outbound requests.
 
 [Detailed development notes through `5c2eef7`](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/CHANGELOG.md) · [Comparison with the previous app](docs/PARITY.md)
 

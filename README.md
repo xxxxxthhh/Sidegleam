@@ -31,7 +31,7 @@ Every launch starts in offline Demo. Choose **Personal workspace** and confirm w
 - **News** · Add one public RSS or Atom feed and refresh. Reading feeds does not require an AI account.
 - **Tasks** · Create a local task without granting system access. Connect Apple Reminders only if you want to see your lists.
 
-The overview reads local snapshots. Use ⌘1–7 to switch sections. The minimum content size is 1100 × 700 points.
+The overview reads local snapshots. Open **Tools** in the top bar for session briefings, research and data health. Use ⌘1–7 to switch sections. The minimum content size is 1100 × 700 points.
 
 **Window and appearance** · Open Workspace Settings with the sliders button or ⌘, in Personal. Adjust market colors, style, accent, compact navigation, full screen or display. Changes apply immediately. If a selected display disconnects, the window moves to the main display and returns on reconnect during this session. Dragging the window or choosing **Stop** cancels the return. In either mode, use View > Appearance or cycle System → Light → Dark with ⌘T.
 
