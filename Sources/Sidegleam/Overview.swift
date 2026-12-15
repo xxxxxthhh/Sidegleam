@@ -44,12 +44,13 @@ struct Overview: View {
         }
         return Array(news.items(for: nil).prefix(40))
     }
-    private func card<Content: View>(_ tab: SectionID, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func card<Content: View>(_ tab: SectionID, note: String = "", @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: tab == .portfolio ? 7 : 12) {
             HStack {
                 Button { page = tab } label: {
                     HStack {
                         Label(tab.title(chinese), systemImage: tab.icon).font(.headline)
+                        if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
                         Spacer()
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
@@ -208,7 +209,12 @@ struct Overview: View {
     private var portfolio: some View {
         let analysis = PortfolioAnalysis.snapshot(positions: positions, quotes: quotes)
         let coverage = analysis.valuationCoverage
-        return card(.portfolio) {
+        let currencies = analysis.segments.count
+        let excluded = analysis.unassigned.count
+        var notes: [String] = []
+        if currencies > 1 { notes.append(t("\(currencies) currencies", "\(currencies) 个币种")) }
+        if excluded > 0 { notes.append(t("Unassigned: \(excluded)", "未归入币种 \(excluded) 笔")) }
+        return card(.portfolio, note: notes.joined(separator: " · ")) {
             if list.damaged {
                 Text(t("Holdings unavailable", "暂时无法读取持仓")).foregroundStyle(.secondary)
             } else if coverage.total == 0 {
@@ -218,20 +224,44 @@ struct Overview: View {
             } else {
                 ScrollView {
                     ForEach(analysis.segments) { segment in
-                        HStack {
-                            Text(segment.currency).bold()
-                            Spacer()
-                            Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
-                            Text(segment.gain.map { String(format: "%+.2f", $0) } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+                        let days = segment.latestDays
+                        let day = days.count > 1 ? t("Mixed dates", "多个日期") : (days.first ?? "—")
+                        let count = segment.holdings.count
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(segment.currency).bold()
+                                Text(t("Daily · ", "日线 · ") + day).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            portfolioAmount(t("Net value", "净市值"), amount: segment.netValue,
+                                            included: segment.pricedCount, total: count)
+                            portfolioAmount(t("Unrealized P&L", "浮动盈亏"), amount: segment.gain,
+                                            included: segment.gainCount, total: count, signed: true,
+                                            missingCost: segment.pricedCount > 0 && segment.costCount == 0)
                         }
                     }
                 }
-                if coverage.priced < coverage.total {
-                    Text(t("Valued \(coverage.priced) of \(coverage.total) holdings", "已估值 \(coverage.priced) / \(coverage.total) 笔持仓"))
-                        .foregroundStyle(.orange)
-                }
             }
         }
+    }
+
+    private func portfolioAmount(_ title: String, amount: Double?, included: Int, total: Int,
+                                 signed: Bool = false, missingCost: Bool = false) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(Self.coverageLabel(title, included: included, total: total, chinese: chinese))
+                .font(.caption).foregroundStyle(included < total ? Color.orange : .secondary)
+            if let amount {
+                Text(amount.formatted(.number.precision(.fractionLength(2)).sign(strategy: signed ? .always() : .automatic)))
+                    .font(.title3.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            } else {
+                Text(missingCost ? t("No cost", "缺少成本") : "—").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    nonisolated static func coverageLabel(_ title: String, included: Int, total: Int, chinese: Bool) -> String {
+        guard included < total else { return title }
+        return title + (chinese ? " · 计入 \(included)/\(total) 笔" : " · \(included)/\(total) lots")
     }
 
     private var stories: some View {

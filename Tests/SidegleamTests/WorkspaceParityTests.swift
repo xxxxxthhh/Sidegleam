@@ -14,6 +14,26 @@ struct BoardLayoutTests {
         }
     }
 
+    @Test func dailyGainCoverageDistinguishesMissingCostFromBreakEven() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let quotes = ["AAA", "BBB"].map {
+            QuoteHistory(symbol: $0, currency: "USD", timezone: "America/New_York",
+                         bars: [DailyPrice(day: "2023-11-13", close: 10)], fetchedAt: now)
+        }
+        for cost in [nil, 10.0] {
+            let positions = [Position(symbol: "AAA", shares: 1, cost: 10), Position(symbol: "BBB", shares: 1, cost: cost),
+                             Position(symbol: "OTHER", shares: 1)]
+            let prices = Dictionary(uniqueKeysWithValues: quotes.map { ($0.symbol, $0) })
+            let summary = PortfolioAnalysis.snapshot(positions: positions, quotes: prices, now: now)
+            let usd = try #require(summary.segments.first)
+            #expect(usd.netValue == 20 && usd.gain == 0 && summary.unassigned.count == 1)
+            let net = Overview.coverageLabel("Net value", included: usd.pricedCount, total: usd.holdings.count, chinese: false)
+            #expect(net == "Net value")
+            let gain = Overview.coverageLabel("浮动盈亏", included: usd.gainCount, total: usd.holdings.count, chinese: true)
+            #expect(gain == (cost == nil ? "浮动盈亏 · 计入 1/2 笔" : "浮动盈亏"))
+        }
+    }
+
     @Test func valuationCoverageCountsUnassignedAndUnpricedLots() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let watched = Position(symbol: "WATCH", shares: 0, cost: nil)

@@ -4,7 +4,7 @@ Sidegleam is a macOS 15+ SwiftPM app. The [latest source release](https://github
 
 ## Current checks
 
-On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases, 782 Swift Testing cases, packaging, signing, capability checks and 408 renders. Offline checks covered watch-only entry, duplicate rejection, a simulated daily refresh and cache reload, 24 quote views and 12 Overview detail views. No live provider or personal account was used.
+On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases, 783 Swift Testing cases, packaging, signing, capability checks and 408 renders. Checked 44 bilingual Overview renders at both sizes, including partial costs, zero gains, mixed dates, long amounts and unassigned holdings. No live provider or personal account was used.
 
 ## Where to start
 
