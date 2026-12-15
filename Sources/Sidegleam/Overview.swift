@@ -276,8 +276,12 @@ struct Overview: View {
                     .textFieldStyle(.roundedBorder).onSubmit {
                         if board.add(title: taskTitle, due: nil, priority: .none) { taskTitle = "" }
                     }
-                if board.notice != nil { Text(t("Check task storage in Tasks", "请前往待办页检查存储状态")).foregroundStyle(.orange) }
-                if tasks.isEmpty { Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary) }
+                if let notice = board.notice {
+                    Label(notice.message(chinese: chinese), systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else if tasks.isEmpty {
+                    Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary)
+                }
                 ScrollView {
                     ForEach(tasks) { task in
                         HStack {
