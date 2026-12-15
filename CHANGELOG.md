@@ -4,11 +4,11 @@
 
 - **Markets** remembers the Rotate switch on this Mac. Returning starts a ten-second interval. Opening a symbol from News, Earnings, a price alert or Research pins it for a minute when rotation is enabled. Market import suggests input formats and lets you review symbols and holdings offline.
 - **Quotes and portfolios** support FX and crypto pairs, session-aware refresh, intraday estimates, exchange calendars, benchmarks and currency-specific contributions. See [market data limits](docs/Markets.md) and [portfolio calculations](docs/Portfolio.md).
-- **News** supports public feed queries and multiple watchlist symbols per template. Review addresses before saving. Refresh runs up to six feed requests at a time. Search, saved stories and optional session refresh work without AI. Ranking and [briefings](docs/Briefings.md) require separate choices.
-- **Tasks** adds quick entry and progress on the overview. Apple Reminders can remember a list selection locally. Confirm the scope after connecting. Writes require separate consent.
+- **News** supports public feed queries and multiple watchlist symbols per template. Review addresses before saving. The reader, bookmarks and ranked events skip links without a host. An empty Overview news card points to adding a feed or refreshing existing subscriptions. Refresh runs up to six feed requests at a time. Search, saved stories and optional session refresh work without AI. Ranking and [briefings](docs/Briefings.md) require separate choices.
+- **Tasks** adds quick entry, progress and local save warnings on the overview. Apple Reminders can remember a list selection locally. Confirm the scope after connecting. Writes require separate consent.
 - **Earnings and research** add reaction windows, peer comparisons, estimate snapshots, local notes and links between companies and related stories.
 - **Alerts** adds breakout rules, earnings and research changes, important news and feed failures. Notification controls and history are shared across rules.
-- **Workspace** adds responsive overview layouts, display targeting improvements and data health checks. See [privacy and storage](PRIVACY.md) for local data, provider choices and outbound requests.
+- **Workspace** adds responsive overview layouts, display targeting improvements and data health checks. The top bar groups briefings, research and data health under **Tools**. Overview shows stale quote and calendar warnings only when they apply. See [privacy and storage](PRIVACY.md) for local data, provider choices and outbound requests.
 
 [Detailed development notes through `5c2eef7`](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/CHANGELOG.md) · [Comparison with the previous app](docs/PARITY.md)
 

@@ -69,14 +69,12 @@ struct Overview: View {
                 HStack(spacing: 16) {
                     Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(Locale(identifier: chinese ? "zh_Hans" : "en_US")))).font(.title.bold())
                     Spacer()
-                    ForEach(WorkspaceTool.allCases) { item in
-                        Button { tool = item } label: { Label(item.name(chinese), systemImage: item.icon) }
-                    }
                     Picker(t("Layout", "布局"), selection: $layout) {
                         Text(t("Auto", "自动")).tag(0)
                         Text(t("Reading", "阅读")).tag(1)
                         Text(t("Board", "看板")).tag(2)
-                    }.labelsHidden().fixedSize()
+                    }.fixedSize()
+                        .help(t("Auto adapts to your display and window width.", "自动布局会根据显示器和窗口宽度调整。"))
                 }
                 if reading {
                     HStack(spacing: 14) {
@@ -128,8 +126,7 @@ struct Overview: View {
                             ForEach(positions) { p in tile(p, now: tick.date) }
                         }
                     }
-                    let status = Self.quoteStatus(quotes.values, at: tick.date)
-                    Text(t("\(status.priced) priced · \(status.stale) may be stale · \(status.unknown) lack holiday calendars", "已报价 \(status.priced) · 日线可能过期 \(status.stale) · 日历有限 \(status.unknown)"))
+                    Text(Self.quoteSummary(Self.quoteStatus(quotes.values, at: tick.date), chinese: chinese))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -154,6 +151,14 @@ struct Overview: View {
             if !q.isPair && MarketCalendar(q) == nil { unknown += 1 }
         }
         return (priced, stale, unknown)
+    }
+
+    /// Markets card caption: the priced count always, the stale and calendar warnings only when non-zero.
+    nonisolated static func quoteSummary(_ status: (priced: Int, stale: Int, unknown: Int), chinese: Bool) -> String {
+        var parts = [chinese ? "已报价 \(status.priced)" : "\(status.priced) priced"]
+        if status.stale > 0 { parts.append(chinese ? "日线可能过期 \(status.stale)" : "\(status.stale) may be stale") }
+        if status.unknown > 0 { parts.append(chinese ? "日历有限 \(status.unknown)" : "\(status.unknown) lack holiday calendars") }
+        return parts.joined(separator: " · ")
     }
 
     /// The last `count` daily rows a card may show: session-calendar equities skip placeholders and rows after today.
@@ -222,7 +227,19 @@ struct Overview: View {
                     Label(latest.digest, systemImage: "text.book.closed").lineLimit(2).multilineTextAlignment(.leading)
                 }.buttonStyle(.plain)
             }
-            if headlines.isEmpty { Text(t("Add a public RSS or Atom feed in News.", "前往资讯页添加公开 RSS 或 Atom 订阅源。" )).foregroundStyle(.secondary) }
+            if headlines.isEmpty {
+                if news.invalidArchive || news.storageError != nil {
+                    Button(t("Check storage in News", "前往资讯页检查存储问题")) { page = .news }
+                        .buttonStyle(.link).tint(.orange)
+                } else if news.isRefreshing {
+                    Text(t("Refreshing feeds…", "正在刷新订阅…")).foregroundStyle(.secondary)
+                } else if news.loaded {
+                    Button(news.sources.isEmpty
+                           ? t("Open News to add a public RSS or Atom feed", "前往资讯页添加公开 RSS 或 Atom 订阅源")
+                           : t("Open News to refresh your feeds", "前往资讯页刷新已有订阅")) { page = .news }
+                        .buttonStyle(.link)
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(headlines) { item in
@@ -259,8 +276,12 @@ struct Overview: View {
                     .textFieldStyle(.roundedBorder).onSubmit {
                         if board.add(title: taskTitle, due: nil, priority: .none) { taskTitle = "" }
                     }
-                if board.notice != nil { Text(t("Check task storage in Tasks", "请前往待办页检查存储状态")).foregroundStyle(.orange) }
-                if tasks.isEmpty { Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary) }
+                if let notice = board.notice {
+                    Label(notice.message(chinese: chinese), systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else if tasks.isEmpty {
+                    Text(t("No open local tasks", "没有未完成的本地待办")).foregroundStyle(.secondary)
+                }
                 ScrollView {
                     ForEach(tasks) { task in
                         HStack {

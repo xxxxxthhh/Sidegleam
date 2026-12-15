@@ -316,49 +316,20 @@ struct NewsRankRequest: Sendable, Equatable {
             }
             return line
         }
-        let payload = Payload(model: model,
-                              messages: [.init(role: "system", content: instruction),
-                                         .init(role: "user", content: lines.joined(separator: "\n"))],
-                              temperature: 0.2)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let body = try ChatCompletion.body(model: model, system: instruction, user: lines.joined(separator: "\n"), temperature: 0.2)
         return NewsRankRequest(batchID: batchID, endpoint: endpoint, model: model,
-                               members: items.map(NewsRankedMember.init), body: try encoder.encode(payload))
+                               members: items.map(NewsRankedMember.init), body: body)
     }
 
     func urlRequest(apiKey: String) -> URLRequest {
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 90)
-        request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = body
-        return request
+        ChatCompletion.urlRequest(endpoint: endpoint, body: body, apiKey: apiKey, timeout: 90)
     }
 
     /// Sends once. No retries and no fallback provider. Returns the raw assistant content.
     func send(apiKey: String, client: WebClient) async throws -> String {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw NewsSummaryError.missingKey }
-        let data: Data
-        let response: HTTPURLResponse
-        do {
-            (data, response) = try await client.send(urlRequest(apiKey: key))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
-            throw NewsSummaryError.transport(error.localizedDescription)
-        }
-        try Task.checkCancellation()
-        return try NewsSummaryRequest.parseResponse(data: data, status: response.statusCode)
-    }
-
-    private struct Payload: Encodable {
-        struct Message: Encodable { let role: String; let content: String }
-        let model: String
-        let messages: [Message]
-        let temperature: Double
+        return try await ChatCompletion.send(urlRequest(apiKey: key), client: client) { NewsSummaryError($0) }
     }
 }
 

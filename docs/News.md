@@ -26,7 +26,7 @@ Personal-mode reader for RSS and Atom feeds that the user adds. It is not availa
    - Public queries can have up to eight parameters (256 encoded bytes total, 128 characters per value). Embedded credentials, fragments, common credential parameter names and values containing `@` are rejected. These checks cannot detect every secret. Never paste a private URL. AI endpoints still reject queries.
 2. Click **Refresh** (all sources), use a source's context menu (**Refresh this source**) or click **Retry** next to a failed source. Nothing is fetched on launch. Optional session auto-refresh is described below. A refresh keeps at most six feed requests in flight and starts the next source in list order as each one finishes. A source removed while it waits is not requested.
 3. Stories from all sources appear newest first. Undated stories follow the dated ones in feed order. Select a source to filter. **Filter sources** narrows the source list by title or address. The search field above the story list matches title, snippet and source name (case- and diacritic-insensitive, all words must match). It also filters **Saved**.
-4. The reader shows the title, source, date and the plain-text feed snippet. **Open source** opens the story link in the default browser. Only `http`/`https` links with a host can be opened.
+4. The reader shows the title, source, date and the plain-text feed snippet. **Open source** opens the story link in the default browser. Stories, saved items and ranked events all require an `http` or `https` link with a non-empty host.
 5. **Save** stores the story under **Saved**. Saved items keep their title, source, date and link and outlive their source.
 6. Optional AI summary through **News AI** (off by default, see below).
 

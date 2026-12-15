@@ -523,15 +523,16 @@ struct PersonalWorkspace: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "square.grid.2x2")
-                            .overlay(alignment: .topTrailing) {
-                                if summary != nil {
-                                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(.orange).offset(x: 6, y: -5).accessibilityHidden(true)
-                                }
-                            }
+                        Label(tr("Tools", "工具"), systemImage: "square.grid.2x2")
                     }
                         .menuStyle(.borderlessButton).fixedSize()
+                        .overlay(alignment: .topLeading) {
+                            if summary != nil {
+                                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.orange).offset(x: 9, y: -4)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .help(tr("Briefings, research and data health", "交易简报、研究与数据健康") + (summary.map { tr(" · Data health: ", " · 数据健康：") + $0 } ?? ""))
                         .accessibilityLabel(tr("Tools", "工具") + (summary.map { tr(", data health: ", "，数据健康：") + $0 } ?? ""))
                 }

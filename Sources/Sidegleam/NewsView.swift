@@ -624,7 +624,7 @@ struct NewsView: View {
                         .padding(.vertical, 3).tag(saved.id)
                         .contextMenu {
                             NewsCompanyLinks(chinese: chinese, symbols: NewsCompany.symbols(saved.title), open: openCompany, names: localNames, menu: true, chart: chart)
-                            NewsActions(chinese: chinese, title: saved.title, url: saved.link.flatMap { URL(string: $0) }.flatMap(Self.webURL), saved: true) { removing = saved }
+                            NewsActions(chinese: chinese, title: saved.title, url: NewsItem.openableURL(saved.link), saved: true) { removing = saved }
                         }
                     }
                 }
@@ -851,7 +851,7 @@ struct NewsView: View {
                             NewsActions.copyButton(member.title, chinese: chinese)
                         }.controlSize(.small)
                         HStack(spacing: 10) {
-                            if let url = member.link.flatMap({ URL(string: $0) }).flatMap(Self.webURL) {
+                            if let url = NewsItem.openableURL(member.link) {
                                 Button(t("Open source", "打开原文")) { NSWorkspace.shared.open(url) }
                             }
                             if selection == .savedEvents {
@@ -941,7 +941,7 @@ struct NewsView: View {
             ForEach(event.members, id: \.itemID) { member in
                 Menu(member.sourceTitle + " · " + String(member.title.prefix(60))) {
                     NewsActions(chinese: chinese, title: member.title,
-                                url: member.link.flatMap { URL(string: $0) }.flatMap(Self.webURL),
+                                url: NewsItem.openableURL(member.link),
                                 saved: store.archivedBookmark(member) != nil) {
                         guard store.savedEvents.entry(row.id) == row else { return }
                         if let saved = store.archivedBookmark(member) { removing = saved }
@@ -1028,7 +1028,7 @@ struct NewsView: View {
                 Text(saved.title).font(.system(size: 26, weight: .bold, design: .serif)).textSelection(.enabled)
                 savedDates(saved)
                 NewsCompanyLinks(chinese: chinese, symbols: NewsCompany.symbols(saved.title), open: openCompany, names: localNames, chart: chart)
-                readerActions(title: saved.title, link: saved.link.flatMap { URL(string: $0) }.flatMap(Self.webURL), saved: true) { removing = saved }
+                readerActions(title: saved.title, link: NewsItem.openableURL(saved.link), saved: true) { removing = saved }
                 Divider()
                 Text(changed ? t("The feed entry changed. Its current snippet is hidden to preserve the saved story.",
                                  "订阅条目已变更。为避免混淆，已隐藏当前摘要。")
@@ -1040,12 +1040,6 @@ struct NewsView: View {
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .top)
         }
-    }
-
-    static func webURL(_ url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              let host = url.host, !host.isEmpty else { return nil }
-        return url
     }
 
     private func readerActions(title: String, link: URL?, saved: Bool, toggle: @escaping () -> Void) -> some View {

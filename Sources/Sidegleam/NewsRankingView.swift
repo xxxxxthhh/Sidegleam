@@ -116,7 +116,7 @@ struct NewsRankingPanel: View {
             ForEach(event.members, id: \.itemID) { member in
                 Menu(member.sourceTitle + " · " + String(member.title.prefix(60))) {
                     NewsActions(chinese: chinese, title: member.title,
-                                url: member.link.flatMap { URL(string: $0) }.flatMap(NewsView.webURL),
+                                url: NewsItem.openableURL(member.link),
                                 saved: store.savedItem(member) != nil) { bookmark(member) }
                 }
             }

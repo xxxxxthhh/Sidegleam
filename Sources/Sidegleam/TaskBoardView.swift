@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+extension TaskBoardModel.Notice {
+    func message(chinese: Bool) -> String {
+        func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+        return switch self {
+        case .quarantined: tr("The task file could not be read. It was kept as tasks.corrupt.json and a new list was started.", "无法读取任务文件，已保留为 tasks.corrupt.json 并新建了列表。")
+        case .unsupported(let v): tr("The task file is from a newer version (\(v)). Changes will not be saved.", "任务文件来自更新的版本（\(v)）。更改不会被保存。")
+        case .loadFailed: tr("Tasks could not be loaded. Changes will not be saved.", "无法加载任务。更改不会被保存。")
+        case .saveFailed: tr("Saving failed. Recent changes may be lost.", "保存失败，最近的更改可能丢失。")
+        }
+    }
+}
+
 /// Tasks feature root. Local tasks are the default mode; Apple Reminders is a separate mode that does
 /// nothing (no store, no permission request) until the user clicks Connect inside it.
 struct TasksView: View {
@@ -228,12 +240,7 @@ private struct LocalTasksPane: View {
     }
 
     private func noticeBar(_ n: TaskBoardModel.Notice) -> some View {
-        let text: String = switch n {
-        case .quarantined: tr("The task file could not be read. It was kept as tasks.corrupt.json and a new list was started.", "无法读取任务文件，已保留为 tasks.corrupt.json 并新建了列表。")
-        case .unsupported(let v): tr("The task file is from a newer version (\(v)). Changes will not be saved.", "任务文件来自更新的版本（\(v)）。更改不会被保存。")
-        case .loadFailed: tr("Tasks could not be loaded. Changes will not be saved.", "无法加载任务。更改不会被保存。")
-        case .saveFailed: tr("Saving failed. Recent changes may be lost.", "保存失败，最近的更改可能丢失。")
-        }
+        let text = n.message(chinese: chinese)
         return HStack {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(text).font(.callout)
