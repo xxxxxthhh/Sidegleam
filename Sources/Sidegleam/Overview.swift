@@ -114,9 +114,12 @@ struct Overview: View {
 
     private var markets: some View {
         card(.markets) {
-            if positions.isEmpty {
-                Button(t("Add a symbol", "添加自选标的")) { page = .markets }.buttonStyle(.borderedProminent)
-                Text(t("Start in Markets with a symbol or a positions file.", "前往行情页添加代码或导入持仓。"))
+            if list.damaged {
+                WatchlistReadWarning(chinese: chinese)
+            } else if positions.isEmpty {
+                Button(t("Open Markets", "前往行情页")) { page = .markets }.buttonStyle(.borderedProminent)
+                Text(t("Add a symbol or import positions. You can build a watchlist without an API key.",
+                       "添加标的或导入持仓。建立自选列表无需 API 密钥。"))
                     .foregroundStyle(.secondary)
             } else {
                 TimelineView(.periodic(from: .now, by: 30)) { tick in

@@ -1,6 +1,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct WatchlistReadWarning: View {
+    let chinese: Bool
+
+    var body: some View {
+        Label(chinese ? "无法读取自选列表。原文件已保留，暂时无法添加或导入标的。"
+                      : "The watchlist could not be read. The original file was left unchanged. Add and Import are disabled.",
+              systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct MarketPane: View {
     @Environment(\.marketAppearance) private var appearance
     let chinese: Bool
@@ -249,6 +260,8 @@ struct MarketPane: View {
                 } actions: {
                     Button(tr("Show all markets", "显示全部市场")) { market.select(nil, markets: markets, now: .now, all: true) }
                 }
+            } else if list.damaged {
+                WatchlistReadWarning(chinese: chinese).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label(tr("Start your watchlist", "建立你的自选列表"), systemImage: "chart.line.uptrend.xyaxis")
@@ -256,7 +269,7 @@ struct MarketPane: View {
                     Text(tr("Add a symbol or preview a local portfolio JSON. Shares and cost stay on this Mac.", "添加标的或预览本地持仓 JSON。股数和成本仅存储在此 Mac 上。"))
                 } actions: {
                     Button(tr("Add a symbol", "添加标的")) { editing = Position(symbol: "", shares: 0, cost: nil) }
-                        .buttonStyle(.borderedProminent).disabled(list.damaged)
+                        .buttonStyle(.borderedProminent)
                 }
             }
             HStack {
