@@ -564,7 +564,9 @@ final class EarningsConsensusTests: XCTestCase {
         for (index, period) in ["3Q2026", "2026-Q3", "Q3", nil].enumerated() {
             var incoming = entry(eps: Double(index + 2))
             incoming.fiscalPeriod = period
-            let result = store.merge(import: EarningsImport(events: [incoming], skipped: 0), now: t0)
+            let data = try EarningsCodec.encode([incoming], now: t0)
+            let file = try EarningsCodec.decode(data, markAs: .imported, now: t0)
+            let result = store.merge(import: file, now: t0)
             XCTAssertTrue(result.periodConflicts.isEmpty)
             XCTAssertEqual(store.event(id: old.id)?.epsEstimate, incoming.epsEstimate)
             XCTAssertEqual(store.event(id: old.id)?.fiscalPeriod, old.fiscalPeriod)
