@@ -368,8 +368,13 @@ import SwiftUI
                 QuoteHistory(symbol: symbol, currency: "CNY", timezone: zone, bars: bars.sorted { $0.day < $1.day }, fetchedAt: fetched)
             }
             // December 2025 weekdays before the year end (2025 is not on the SSE list, so its rows stay as they are).
-            let december = (1...26).filter { ![6, 7, 13, 14, 20, 21].contains($0) }.enumerated().map { i, day -> DailyPrice in
-                let close = ((18.2 + Double(i) * 0.04 + 0.25 * sin(Double(i) / 2)) * 100).rounded() / 100
+            let weekdays = (1...26).filter { ![6, 7, 13, 14, 20, 21].contains($0) }
+            let december: [DailyPrice] = weekdays.enumerated().map { i, day in
+                let index = Double(i)
+                let drift = index * 0.04
+                let wave = 0.25 * sin(index / 2.0)
+                let value = 18.2 + drift + wave
+                let close = (value * 100.0).rounded() / 100.0
                 return bar(String(format: "2025-12-%02d", day), close, close + 0.3, close - 0.3)
             }
             let yearEnd = [bar("2025-12-29", 19.6, 19.9, 19.4), bar("2025-12-30", 19.0, 19.7, 18.9), bar("2025-12-31", 20.0, 20.2, 19.0)]

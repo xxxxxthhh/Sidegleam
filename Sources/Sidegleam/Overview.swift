@@ -288,45 +288,54 @@ struct Overview: View {
             }
             Divider()
             switch detail {
-            case .stock(let symbol):
-                Text(symbol).font(.largeTitle.bold())
-                let now = Date.now
-                if let history = quotes[symbol], let mark = Self.cardMark(history, tick: nil, count: period, at: now) {
-                    Text(mark.price.formatted() + " " + history.displayUnit(chinese: chinese) + "  ·  " + (mark.day ?? "—")).font(.headline)
-                    Picker("", selection: $period) {
-                        ForEach([21, 63, 252], id: \.self) { Text(String($0) + t("D", "日")).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                    let bars = mark.bars
-                    PriceChart(prices: bars.map(\.close), tint: appearance.chart((bars.last?.close ?? 0) - (bars.first?.close ?? 0)), compact: false, chinese: chinese, currency: history.chartCurrency, dates: bars.map(\.day))
-                    if !history.isIndex, let position = positions.first(where: { $0.id == symbol }) {
-                        LabeledContent(history.symbol == CurrencyPair.gold ? t("Troy ounces", "金衡盎司") : history.isPair ? t("Base units", "基础币数量") : t("Shares", "股数"), value: position.shares.formatted())
-                        LabeledContent(history.isPair ? t("Cost per unit", "单位成本") : t("Cost per share", "每股成本"), value: position.cost?.formatted() ?? "—")
-                    }
-                } else if let history = quotes[symbol], MarketData.coversSessionDaily(history, at: now) {
-                    // Session calendar: placeholders only or an invalid latest real close. No earlier session is shown instead.
-                    Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
-                }
-                Button(t("Open in Markets", "在行情中查看")) { market.reveal(symbol); page = .markets }
-            case .story(let item):
-                Text(item.title).font(.title2.bold())
-                Text(item.sourceTitle).foregroundStyle(.secondary)
-                ScrollView { Text(item.snippet).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                HStack {
-                    if let url = item.openableURL { Link(t("Open source", "查看原文"), destination: url) }
-                    Spacer()
-                    NewsActions.copyButton(item.title, chinese: chinese)
-                    Button(news.savedItem(NewsRankedMember(item: item)) != nil ? t("Unsave…", "取消收藏…") : t("Save", "收藏")) {
-                        if let saved = news.savedItem(NewsRankedMember(item: item)) { removing = saved }
-                        else { news.saveStory(NewsRankedMember(item: item)) }
-                    }
-                    .confirmUnsave($removing, store: news, chinese: chinese)
-                }
-                if news.storageError != nil {
-                    Label(t("News storage error. Check News for details.", "新闻存储出错，请在新闻页查看详情。"), systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
-                }
+            case .stock(let symbol): stockDetail(symbol)
+            case .story(let item): storyDetail(item)
             }
             Spacer(minLength: 0)
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(.regularMaterial)
+    }
+
+    @ViewBuilder private func stockDetail(_ symbol: String) -> some View {
+        Text(symbol).font(.largeTitle.bold())
+        let now = Date.now
+        if let history = quotes[symbol], let mark = Self.cardMark(history, tick: nil, count: period, at: now) {
+            let price = mark.price.formatted()
+            let unit = history.displayUnit(chinese: chinese)
+            let day = mark.day ?? "—"
+            Text(verbatim: "\(price) \(unit)  ·  \(day)").font(.headline)
+            Picker("", selection: $period) {
+                ForEach([21, 63, 252], id: \.self) { Text(String($0) + t("D", "日")).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            let bars = mark.bars
+            PriceChart(prices: bars.map(\.close), tint: appearance.chart((bars.last?.close ?? 0) - (bars.first?.close ?? 0)), compact: false, chinese: chinese, currency: history.chartCurrency, dates: bars.map(\.day))
+            if !history.isIndex, let position = positions.first(where: { $0.id == symbol }) {
+                LabeledContent(history.symbol == CurrencyPair.gold ? t("Troy ounces", "金衡盎司") : history.isPair ? t("Base units", "基础币数量") : t("Shares", "股数"), value: position.shares.formatted())
+                LabeledContent(history.isPair ? t("Cost per unit", "单位成本") : t("Cost per share", "每股成本"), value: position.cost?.formatted() ?? "—")
+            }
+        } else if let history = quotes[symbol], MarketData.coversSessionDaily(history, at: now) {
+            // Session calendar: placeholders only or an invalid latest real close. No earlier session is shown instead.
+            Text(t("No quote", "暂无报价")).font(.headline).foregroundStyle(.secondary)
+        }
+        Button(t("Open in Markets", "在行情中查看")) { market.reveal(symbol); page = .markets }
+    }
+
+    @ViewBuilder private func storyDetail(_ item: NewsItem) -> some View {
+        Text(item.title).font(.title2.bold())
+        Text(item.sourceTitle).foregroundStyle(.secondary)
+        ScrollView { Text(item.snippet).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+        HStack {
+            if let url = item.openableURL { Link(t("Open source", "查看原文"), destination: url) }
+            Spacer()
+            NewsActions.copyButton(item.title, chinese: chinese)
+            Button(news.savedItem(NewsRankedMember(item: item)) != nil ? t("Unsave…", "取消收藏…") : t("Save", "收藏")) {
+                if let saved = news.savedItem(NewsRankedMember(item: item)) { removing = saved }
+                else { news.saveStory(NewsRankedMember(item: item)) }
+            }
+            .confirmUnsave($removing, store: news, chinese: chinese)
+        }
+        if news.storageError != nil {
+            Label(t("News storage error. Check News for details.", "新闻存储出错，请在新闻页查看详情。"), systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
     }
 }

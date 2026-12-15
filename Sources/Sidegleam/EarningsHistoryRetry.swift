@@ -178,8 +178,12 @@ struct EarningsRetryStatus: View {
     var body: some View {
         HStack {
             if let window = retry.window, let next = retry.next {
-                Text((retry.tracking ? t("Tracking after hours", "盘后追踪") : t("After-hours retry", "自动补齐盘后末段")) + " · " + window.symbol + " · " + window.day + " ET")
-                Text(retry.busy ? t("Fetching…", "获取中…") : t("Next (local) ", "下次（本地）") + next.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: chinese ? "zh_CN" : "en_US"))))
+                let title = retry.tracking ? t("Tracking after hours", "盘后追踪") : t("After-hours retry", "自动补齐盘后末段")
+                Text(verbatim: "\(title) · \(window.symbol) · \(window.day) ET")
+                let locale = Locale(identifier: chinese ? "zh_CN" : "en_US")
+                let format = Date.FormatStyle.dateTime.month().day().hour().minute().locale(locale)
+                let nextLabel = t("Next (local) ", "下次（本地）") + next.formatted(format)
+                Text(retry.busy ? t("Fetching…", "获取中…") : nextLabel)
                 Text("\(retry.attempts)/\(retry.tracking ? EarningsHistoryRetry.trackingLimit : EarningsHistoryRetry.limit)")
                 Spacer()
                 Button(t("Stop", "停止")) { retry.stop() }
