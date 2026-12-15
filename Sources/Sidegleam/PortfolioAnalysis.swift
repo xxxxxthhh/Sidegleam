@@ -155,6 +155,13 @@ struct PortfolioAnalysis {
     let segments: [Segment]
     let unassigned: [Unassigned]
 
+    /// Count lots, including holdings without a currency or a usable price. Watch-only symbols are excluded.
+    var valuationCoverage: (priced: Int, total: Int) {
+        let priced = segments.reduce(0) { $0 + $1.pricedCount }
+        let total = segments.reduce(unassigned.count) { $0 + $1.holdings.count }
+        return (priced, total)
+    }
+
     init(positions: [Position], quotes: [String: QuoteHistory]) {
         self.init(positions: positions, quotes: quotes, period: .all, benchmarkSymbol: nil)
     }

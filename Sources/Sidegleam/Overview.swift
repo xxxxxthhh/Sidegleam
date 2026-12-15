@@ -207,19 +207,30 @@ struct Overview: View {
 
     private var portfolio: some View {
         let analysis = PortfolioAnalysis.snapshot(positions: positions, quotes: quotes)
+        let coverage = analysis.valuationCoverage
         return card(.portfolio) {
-            if analysis.segments.isEmpty { Text(t("No priced positions yet", "暂无已报价持仓")).foregroundStyle(.secondary) }
-            ScrollView {
-                ForEach(analysis.segments) { segment in
-                    HStack {
-                        Text(segment.currency).bold()
-                        Spacer()
-                        Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
-                        Text(segment.gain.map { String(format: "%+.2f", $0) } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+            if list.damaged {
+                Text(t("Holdings unavailable", "暂时无法读取持仓")).foregroundStyle(.secondary)
+            } else if coverage.total == 0 {
+                Text(t("No open positions", "暂无持仓")).foregroundStyle(.secondary)
+            } else if coverage.priced == 0 {
+                Text(t("No holdings could be valued", "暂无可估值的持仓")).foregroundStyle(.orange)
+            } else {
+                ScrollView {
+                    ForEach(analysis.segments) { segment in
+                        HStack {
+                            Text(segment.currency).bold()
+                            Spacer()
+                            Text(segment.netValue?.formatted(.number.precision(.fractionLength(2))) ?? "—").font(.title2.monospacedDigit())
+                            Text(segment.gain.map { String(format: "%+.2f", $0) } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+                        }
                     }
                 }
+                if coverage.priced < coverage.total {
+                    Text(t("Valued \(coverage.priced) of \(coverage.total) holdings", "已估值 \(coverage.priced) / \(coverage.total) 笔持仓"))
+                        .foregroundStyle(.orange)
+                }
             }
-            if !analysis.unassigned.isEmpty { Text(t("Partial coverage", "仅涵盖部分持仓")).foregroundStyle(.orange) }
         }
     }
 

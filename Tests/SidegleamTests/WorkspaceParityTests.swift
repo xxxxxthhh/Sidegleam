@@ -14,6 +14,23 @@ struct BoardLayoutTests {
         }
     }
 
+    @Test func valuationCoverageCountsUnassignedAndUnpricedLots() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let watched = Position(symbol: "WATCH", shares: 0, cost: nil)
+        let held = Position(symbol: "HELD", shares: -2, cost: nil)
+        let missing = Position(symbol: "OTHER", shares: 1, cost: nil)
+        let empty = PortfolioAnalysis.snapshot(positions: [watched], quotes: [:], now: now)
+        #expect(empty.valuationCoverage.total == 0)
+        let quotes = ["HELD": QuoteHistory(symbol: "HELD", currency: "USD", timezone: "America/New_York",
+                                           bars: [], fetchedAt: now)]
+        let none = PortfolioAnalysis.snapshot(positions: [held, missing], quotes: quotes, now: now)
+        #expect(none.valuationCoverage.priced == 0 && none.valuationCoverage.total == 2)
+        let bar = DailyPrice(day: "2023-11-13", close: 10)
+        let priced = QuoteHistory(symbol: "HELD", currency: "USD", timezone: "America/New_York", bars: [bar], fetchedAt: now)
+        let some = PortfolioAnalysis.snapshot(positions: [held, missing, watched], quotes: ["HELD": priced], now: now)
+        #expect(some.valuationCoverage.priced == 1 && some.valuationCoverage.total == 2)
+    }
+
     @Test func fullWatchlistSnapshotMatchesDailyValuation() throws {
         let positions = (0..<100).map { Position(symbol: "F" + String($0), shares: Double($0 + 1), cost: 80) }
         var calendar = Calendar(identifier: .gregorian)
