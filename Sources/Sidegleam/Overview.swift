@@ -227,7 +227,19 @@ struct Overview: View {
                     Label(latest.digest, systemImage: "text.book.closed").lineLimit(2).multilineTextAlignment(.leading)
                 }.buttonStyle(.plain)
             }
-            if headlines.isEmpty { Text(t("Add a public RSS or Atom feed in News.", "前往资讯页添加公开 RSS 或 Atom 订阅源。" )).foregroundStyle(.secondary) }
+            if headlines.isEmpty {
+                if news.invalidArchive || news.storageError != nil {
+                    Button(t("Check storage in News", "前往资讯页检查存储问题")) { page = .news }
+                        .buttonStyle(.link).tint(.orange)
+                } else if news.isRefreshing {
+                    Text(t("Refreshing feeds…", "正在刷新订阅…")).foregroundStyle(.secondary)
+                } else if news.loaded {
+                    Button(news.sources.isEmpty
+                           ? t("Open News to add a public RSS or Atom feed", "前往资讯页添加公开 RSS 或 Atom 订阅源")
+                           : t("Open News to refresh your feeds", "前往资讯页刷新已有订阅")) { page = .news }
+                        .buttonStyle(.link)
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(headlines) { item in

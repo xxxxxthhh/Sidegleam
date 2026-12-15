@@ -4,7 +4,7 @@ Sidegleam is a macOS 15+ SwiftPM app. The [latest source release](https://github
 
 ## Current checks
 
-On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases, 779 Swift Testing cases, packaging, signing and capability checks. All 408 previews matched the previous filenames and dimensions. Checked the Overview labels and quote warnings in both languages at both sizes. A separate offline fixture showed the compact navigation with a spinner and a simulated health warning. Live menu interaction and VoiceOver remain unverified.
+On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases, 779 Swift Testing cases, packaging, signing, capability checks and 408 renders. An isolated Overview fixture with sample headlines disabled verified the empty News card in English and Simplified Chinese at both sizes with no subscriptions, an existing feed, an active refresh and an invalid archive. Live feeds and menu interactions were not exercised.
 
 ## Where to start
 
