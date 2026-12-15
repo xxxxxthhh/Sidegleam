@@ -71,7 +71,9 @@ struct PositionEditor: View {
     @State private var draft: PositionDraft
     @State private var reviewed: PositionDraft?
     @State private var failed = false
+    @State private var showHolding = false
     private var symbol: String { draft.symbol }
+    private var adding: Bool { original.symbol.isEmpty }
 
     init(chinese: Bool, original: Position, originalName: String, save: @escaping (Position, String) throws -> Void) {
         self.chinese = chinese
@@ -83,17 +85,47 @@ struct PositionEditor: View {
     }
     private func tr(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
+    @ViewBuilder private func holdingFields(_ gold: Bool) -> some View {
+        TextField(gold ? tr("Troy ounces", "金衡盎司") : symbol.contains("/") ? tr("Base units", "基础币数量") : tr("Shares", "股数"), text: $draft.shares, prompt: Text("0"))
+        TextField(symbol.contains("/") ? tr("Cost per unit", "单位成本") : tr("Cost per share", "每股成本"), text: $draft.cost, prompt: Text(tr("Optional", "选填")))
+        TextField(tr("Opened", "建仓日期"), text: $draft.since, prompt: Text("yyyy-MM-dd"))
+    }
+
+    @ViewBuilder private func holdingNotes(_ gold: Bool) -> some View {
+        if !draft.since.isEmpty && draft.watching {
+            Text(tr("Clear the opening date for a watch-only symbol.", "仅关注的标的请清空建仓日期。")).foregroundStyle(.orange)
+        } else if !draft.since.isEmpty && !Position.validStart(draft.since) {
+            Text(tr("Enter a valid date as yyyy-MM-dd.", "请按 yyyy-MM-dd 填写有效日期。")).foregroundStyle(.orange)
+        }
+        Text(tr("Optional for nonzero holdings. This year’s entries use cost for YTD contribution when available. Use the exchange date.", "非零持仓可选填交易所当地建仓日期。当年建仓且有成本时，按成本计算年内贡献。"))
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+        Text(gold ? tr("Gold spot in USD per troy ounce. No futures multiplier or roll. Use zero to watch.", "黄金现货以美元/金衡盎司计价，不含期货乘数和换月。填零仅关注。") : symbol.contains("/")
+             ? tr("Enter units of the first currency and cost in the second (3 letters). Zero watches only. UTC daily bars only, no leverage or FX conversion.", "斜杠后限三字母币种。填写前一币种数量，按后一币种填写单位成本。零表示仅关注。仅支持 UTC 日线，不计杠杆，不换汇。")
+             : tr("Use zero shares to watch, negative shares for shorts. Enter costs in the quote currency. Use a decimal point.", "零股仅关注，负数表示空头。请按报价币种填写每股成本，使用小数点。"))
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Text(tr("Position", "持仓信息")).font(.title2.bold())
+            Text(adding ? tr("Add a symbol", "添加标的") : tr("Position", "持仓信息")).font(.title2.bold())
             let gold = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == CurrencyPair.gold
             Form {
                 TextField(tr("Symbol", "代码"), text: $draft.symbol, prompt: Text("AAPL, SHOP:TSX, EUR/USD, BTC/USD"))
                 TextField(tr("Local name", "本机名称"), text: $localName, prompt: Text(tr("Optional · 64 characters", "选填 · 最多 64 字")))
                     .help(tr("Display only. Never sent with quotes or model requests.", "仅本机展示，不随行情或模型请求发送。"))
-                TextField(gold ? tr("Troy ounces", "金衡盎司") : symbol.contains("/") ? tr("Base units", "基础币数量") : tr("Shares", "股数"), text: $draft.shares, prompt: Text("0"))
-                TextField(symbol.contains("/") ? tr("Cost per unit", "单位成本") : tr("Cost per share", "每股成本"), text: $draft.cost, prompt: Text(tr("Optional", "选填")))
-                TextField(tr("Opened", "建仓日期"), text: $draft.since, prompt: Text("yyyy-MM-dd"))
+                if !adding { holdingFields(gold) }
+            }
+            if adding {
+                if !draft.hasHoldingFields {
+                    Text(tr("Enter a symbol and save to watch it without a position.", "输入代码后直接保存即可关注，无需填写持仓。"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DisclosureGroup(isExpanded: $showHolding) {
+                    Form { holdingFields(gold) }.padding(.top, 6)
+                } label: {
+                    Text(draft.hasHoldingFields ? tr("Holding details · entered", "持仓信息 · 已填写")
+                                                : tr("Holding details · optional", "持仓信息 · 选填"))
+                }
             }
             if draft.hasHoldingFields {
                 Button(tr("Watch only · clear units, cost and date", "改为仅关注 · 清空数量、成本和日期")) { draft.watchOnly() }
@@ -105,20 +137,10 @@ struct PositionEditor: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }.toggleStyle(.checkbox)
             }
-            if !draft.since.isEmpty && draft.watching {
-                Text(tr("Clear the opening date for a watch-only symbol.", "仅关注的标的请清空建仓日期。")).foregroundStyle(.orange)
-            } else if !draft.since.isEmpty && !Position.validStart(draft.since) {
-                Text(tr("Enter a valid date as yyyy-MM-dd.", "请按 yyyy-MM-dd 填写有效日期。")).foregroundStyle(.orange)
-            }
-            Text(tr("Optional for nonzero holdings. This year’s entries use cost for YTD contribution when available. Use the exchange date.", "非零持仓可选填交易所当地建仓日期。当年建仓且有成本时，按成本计算年内贡献。"))
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !adding || showHolding { holdingNotes(gold) }
             Text(tr("Prefix an index provider code with ^. Watch only, with zero units and no cost.",
                     "指数请在数据源代码前加 ^，仅作关注，数量填零，成本留空。"))
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            Text(gold ? tr("Gold spot in USD per troy ounce. No futures multiplier or roll. Use zero to watch.", "黄金现货以美元/金衡盎司计价，不含期货乘数和换月。填零仅关注。") : symbol.contains("/")
-                 ? tr("Enter units of the first currency and cost in the second (3 letters). Zero watches only. UTC daily bars only, no leverage or FX conversion.", "斜杠后限三字母币种。填写前一币种数量，按后一币种填写单位成本。零表示仅关注。仅支持 UTC 日线，不计杠杆，不换汇。")
-                 : tr("Use zero shares to watch, negative shares for shorts. Enter costs in the quote currency. Use a decimal point.", "零股仅关注，负数表示空头。请按报价币种填写每股成本，使用小数点。"))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if failed { Text(tr("Check symbol, local name, units, cost and opening date. Indices require zero units and no cost.", "请核对代码、本机名称、数量、成本和建仓日期。指数的数量应为零，成本留空。" )).foregroundStyle(.red) }
             HStack {
                 Spacer()

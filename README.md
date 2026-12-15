@@ -27,7 +27,7 @@ The setup above builds the published v1.0.0 tag. The guide below describes the d
 
 Every launch starts in offline Demo. Choose **Personal workspace** and confirm when you want to use your own data. Start with any one of these. No import or previous installation is required.
 
-- **Markets** · Add a symbol with zero units to watch it. Daily quotes require your own Twelve Data key. Turn on **Rotate** for hands-free viewing. The app remembers this switch on your Mac. Automatic quote refresh stays off until you enable it for the session.
+- **Markets** · Choose **Add**, enter a symbol and save to watch it. Expand **Holding details** to enter units and cost. Daily quotes require your own Twelve Data key. Turn on **Rotate** for hands-free viewing. The app remembers this switch on your Mac. Automatic quote refresh stays off until you enable it for the session.
 - **News** · Add one public RSS or Atom feed and refresh. Reading feeds does not require an AI account.
 - **Tasks** · Create a local task without granting system access. Connect Apple Reminders only if you want to see your lists.
 
