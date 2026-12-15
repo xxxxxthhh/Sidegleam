@@ -30,72 +30,23 @@ struct NewsSummaryRequest: Sendable, Equatable {
     }
 
     static func encoded(endpoint: URL, model: String, itemID: String, instruction: String, story: String, search: Bool = false) throws -> Self {
-        let payload = Payload(model: model, messages: [.init(role: "system", content: instruction),
-                                                       .init(role: "user", content: story)],
-                              temperature: search ? nil : 0.2, web_search_options: search ? [:] : nil)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return NewsSummaryRequest(endpoint: endpoint, model: model, itemID: itemID, body: try encoder.encode(payload))
+        let body = try ChatCompletion.body(model: model, system: instruction, user: story, temperature: search ? nil : 0.2, search: search)
+        return NewsSummaryRequest(endpoint: endpoint, model: model, itemID: itemID, body: body)
     }
 
     func urlRequest(apiKey: String) -> URLRequest {
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-        request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = body
-        return request
+        ChatCompletion.urlRequest(endpoint: endpoint, body: body, apiKey: apiKey, timeout: 60)
     }
 
     /// Sends the prepared request. Never retries and never falls back to another provider.
     func send(apiKey: String, client: WebClient) async throws -> String {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw NewsSummaryError.missingKey }
-        let data: Data
-        let response: HTTPURLResponse
-        do {
-            (data, response) = try await client.send(urlRequest(apiKey: key))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
-            throw NewsSummaryError.transport(error.localizedDescription)
-        }
-        try Task.checkCancellation()
-        return try Self.parseResponse(data: data, status: response.statusCode)
+        return try await ChatCompletion.send(urlRequest(apiKey: key), client: client) { NewsSummaryError($0) }
     }
 
     static func parseResponse(data: Data, status: Int) throws -> String {
-        guard (200...299).contains(status) else {
-            let message = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error.message
-            throw NewsSummaryError.http(status, message.map { String($0.prefix(300)) })
-        }
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
-              let content = reply.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !content.isEmpty else {
-            throw NewsSummaryError.invalidReply
-        }
-        return content
-    }
-
-    private struct Payload: Encodable {
-        struct Message: Encodable { let role: String; let content: String }
-        let model: String
-        let messages: [Message]
-        let temperature: Double?
-        let web_search_options: [String: String]?
-    }
-
-    private struct Reply: Decodable {
-        struct Choice: Decodable { let message: Message }
-        struct Message: Decodable { let content: String? }
-        let choices: [Choice]
-    }
-
-    private struct ErrorEnvelope: Decodable {
-        struct Detail: Decodable { let message: String }
-        let error: Detail
+        try ChatCompletion.content(data: data, status: status) { NewsSummaryError($0) }
     }
 }
 
@@ -106,6 +57,14 @@ enum NewsSummaryError: Error, Equatable, Sendable {
     case http(Int, String?)
     case invalidReply
     case transport(String)
+
+    init(_ failure: ChatCompletion.Failure) {
+        switch failure {
+        case .http(let code, let detail): self = .http(code, detail)
+        case .invalidReply: self = .invalidReply
+        case .transport(let detail): self = .transport(detail)
+        }
+    }
 
     func message(chinese: Bool) -> String {
         switch self {

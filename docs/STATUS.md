@@ -4,7 +4,7 @@ Sidegleam is a macOS 15+ SwiftPM app. The [latest source release](https://github
 
 ## Current checks
 
-On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases and 778 Swift Testing cases, packaging, signing and capability checks. All 408 fresh PNGs matched the previous filenames and dimensions across both languages and sizes. The release build took 1,037 seconds on this run. No controlled timing comparison was made.
+On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases and 778 Swift Testing cases, packaging, signing and capability checks. All 408 fresh previews matched the previous filenames and dimensions. Offline comparisons of the shared chat request code matched the prior build for ten bilingual request bodies and 21 simulated results across summaries, ranking and briefings. No model endpoint was contacted.
 
 ## Where to start
 
