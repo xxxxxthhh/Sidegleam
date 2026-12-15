@@ -145,6 +145,6 @@ Not implemented. If built: started only by the user, one-way, with a preview of 
 
 ## 7. Not verified
 
-- For results of actual builds and the parity subset, see [STATUS](STATUS.md).
+- For results of actual builds and the parity subset, see [the archived verification log](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/docs/STATUS.md).
 - Legacy behaviour is described from reading source and tests, plus the review's own reported experiment for R1. R2-R5 were never reproduced dynamically.
 - Provider terms of service, trademark availability of the name, and licence suitability were not checked.

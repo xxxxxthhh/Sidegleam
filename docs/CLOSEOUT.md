@@ -4,7 +4,7 @@
 
 **Accepted for local, offline development.** The tested workflows have no known blocking failure or demonstrated loss of saved data in the reviewed cases. Live service coverage, native permissions and foreground behavior remain open. This review grants no release approval. The published v1.0.0 archive is unchanged.
 
-The final application, test and script tree is `ea15116`. The comparison used the DeskBoard working tree at `2898cfe`, including local and untracked files. DeskBoard was inspected without launching it. The [phase one record](PARITY.md) preserves its earlier 722 tests and 252 previews. The [engineering log](STATUS.md) separates the dated runs. The inventory, pending checks and commit proposals below are historical snapshots. This decision and the execution tables give their final disposition.
+The final application, test and script tree is `ea15116`. The comparison used the DeskBoard working tree at `2898cfe`, including local and untracked files. DeskBoard was inspected without launching it. The [phase one record](PARITY.md) preserves its earlier 722 tests and 252 previews. The [engineering log](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/docs/STATUS.md) separates the dated runs. The inventory, pending checks and commit proposals below are historical snapshots. This decision and the execution tables give their final disposition.
 
 ### Workflow outcomes in order of potential harm
 
@@ -65,7 +65,7 @@ DeskBoard `App.swift:24–88` starts services and `Config.swift:107–126,323` s
 DeskBoard `CompanySheet.swift:6–9,110–141,162` uses `EarningsPeers.swift:140–145` for issuer information and exact trading codes for prices. Sidegleam `Workspace.swift:768–777` reads a local snapshot. `CompanyContext.swift:40–49,90–106` groups active verdicts and releases by listing and respects an explicit verdict link even if the verdict becomes unavailable. `CompanyDrawer.swift:368–388` preserves the calendar return path.
 
 - Verified 38 tests in `CompanyContextTests`, `CompanySnapshotTests` and `EarningsResearchLinkTests` on 2026-12-15. These include exact listing separation, unavailable links and selection of standalone calls. Desktop scrolling, return focus and timer updates still need observation.
-- **Resolved in the working tree.** The GOOGL default now links to available GOOG research and earnings, and vice versa. Only the two bare symbols pair. Unlike DeskBoard, Sidegleam keeps listing-specific coverage, including news, separate. The isolated company overlay opened both destinations in two languages at both sizes. See the [window evidence](STATUS.md).
+- **Resolved in the working tree.** The GOOGL default now links to available GOOG research and earnings, and vice versa. Only the two bare symbols pair. Unlike DeskBoard, Sidegleam keeps listing-specific coverage, including news, separate. The isolated company overlay opened both destinations in two languages at both sizes. See the [window evidence](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/docs/STATUS.md).
 
 ### Quotes, replay, data coverage and charts
 
@@ -75,7 +75,7 @@ DeskBoard `QuoteStore.swift:259–281` requests a day of five-minute bars. Sideg
 
 ### Portfolio, watchlist and alerts
 
-An isolated bilingual Data health window exercised the disabled daily cooldown and two enabled retries. Only the requested faults cleared. The same listing contributed once to the count across daily and intraday faults. See the [offline window record](STATUS.md).
+An isolated bilingual Data health window exercised the disabled daily cooldown and two enabled retries. Only the requested faults cleared. The same listing contributed once to the count across daily and intraday faults. See the [offline window record](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/docs/STATUS.md).
 
 DeskBoard `PortfolioSummary.swift:98–107` and Sidegleam `PortfolioAnalysis.swift:388–403` use signed shares and preserve missing costs. `MarketData.swift:257–281` requires confirmed closes for daily fallback. `StocksViews.swift:116–129` uses source zones while `MarketSelection.swift:21–27` normalizes market groups. DeskBoard `Alerts.swift:67` checks fetch age. Sidegleam `PriceAlertsStore.swift:297–301` also requires a trade no older than 600 seconds and zero declared delay.
 
@@ -222,7 +222,7 @@ Each path belongs to one review group. This is a starting inventory for commit p
 - Queue `fix(charts): distinguish partial regular replays from the scheduled close` after trading schedules, intraday cache, company drawer and replay controls. Split MinuteChart, MarketPane, CompanyDrawer, Watchlist, PreviewPages, SidegleamApp, CompanyReplayTests, scripts/check.sh, Markets documentation, changelog and status by hunk. Verify with the full suite and both replay-tail previews.
 
 - `docs/CLOSEOUT.md` follows the inventory and validation work. Keep the separate DeskBoard candidate list outside Sidegleam.
-- `docs/Briefings.md` corrects the weekend preview comparison. Pair that hunk with the automatic-slot test in `BriefingStoreTests.swift`. `docs/STATUS.md` records the three offline test selections.
+- `docs/Briefings.md` corrects the weekend preview comparison. Pair that hunk with the automatic-slot test in `BriefingStoreTests.swift`. [The archived log](https://github.com/xxxxxthhh/Sidegleam/blob/5c2eef7d14c929a36ee11396121948c90941c217/docs/STATUS.md) records the three offline test selections.
 
 ## Local commit plan · snapshot at `1c8e463`
 

@@ -60,6 +60,6 @@ open build/Sidegleam.app
 
 ## 开发
 
-运行 `swift test` 执行测试，或运行 `./scripts/check.sh` 完成测试、打包、签名校验和双语渲染。另见[参与贡献](CONTRIBUTING.md)、[工程记录](docs/STATUS.md)、[迁移清单](docs/MIGRATION.md)和[更新日志](CHANGELOG.md)。
+运行 `swift test` 执行测试，或运行 `./scripts/check.sh` 完成测试、打包、签名校验和双语渲染。另见[参与贡献](CONTRIBUTING.md)、[工程现状](docs/STATUS.md)、[迁移清单](docs/MIGRATION.md)和[更新日志](CHANGELOG.md)。
 
 项目代码和原创素材采用 [Apache-2.0](LICENSE)。看板截图均为合成数据。

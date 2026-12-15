@@ -60,6 +60,6 @@ Bring your own data subscriptions. Check the [Twelve Data terms](https://twelved
 
 ## Development
 
-Run `swift test` or `./scripts/check.sh` for tests, packaging, signature checks and bilingual rendering. See [contributing](CONTRIBUTING.md), the [engineering log](docs/STATUS.md), [migration ledger](docs/MIGRATION.md) and [changelog](CHANGELOG.md).
+Run `swift test` or `./scripts/check.sh` for tests, packaging, signature checks and bilingual rendering. See [contributing](CONTRIBUTING.md), the [engineering status](docs/STATUS.md), [migration ledger](docs/MIGRATION.md) and [changelog](CHANGELOG.md).
 
 [Apache-2.0](LICENSE) covers project code and original assets. All dashboard screenshots use synthetic data.
