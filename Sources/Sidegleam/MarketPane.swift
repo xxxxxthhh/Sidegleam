@@ -331,7 +331,7 @@ struct MarketPane: View {
                 if changed {
                     automatic = false
                     market.reconcile(list.positions, quotes: list.quotes)
-                    market.reveal(value.symbol)
+                    market.jump(to: value.symbol)
                 } else if market.indicator == nil { market.focus(value.symbol) }
             }
         }
