@@ -4,7 +4,9 @@ Sidegleam is a macOS 15+ SwiftPM app. The [latest source release](https://github
 
 ## Current checks
 
-On 2026-12-15, `./scripts/check.sh` passed 517 XCTest cases, 783 Swift Testing cases, packaging, signing, capability checks and 408 renders. Checked 44 bilingual Overview renders at both sizes, including partial costs, zero gains, mixed dates, long amounts and unassigned holdings. No live provider or personal account was used.
+On 2026-12-19, [hosted macOS CI on main](https://github.com/xxxxxthhh/Sidegleam/actions/runs/50501231637) stopped during compilation with Swift 6.1.2. The capability audit passed in the repair checkout. [PR #1 checks](https://github.com/xxxxxthhh/Sidegleam/pull/1/checks) track the full `scripts/check.sh` run with Xcode 26.3, including tests, packaging, signing and bilingual demo renders.
+
+The earlier 2026-12-19 check recorded on main passed 517 XCTest cases, 785 Swift Testing cases, packaging, signing, capability checks and 408 renders. It covered bilingual rotation settings at both sizes and mixed daily and intraday timing with synthetic quotes. No live provider or personal account was used.
 
 ## Where to start
 

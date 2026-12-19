@@ -64,7 +64,7 @@ struct MarketPane: View {
         let names = Dictionary(visible.compactMap { p in list.localName(p.symbol).map { (p.symbol, $0) } }, uniquingKeysWith: { a, _ in a })
         // The status recomputes these members' candidates every second itself, like the rotation task at its deadline.
         return MarketGroupBar(chinese: chinese, totals: market.visibleCounts(list.positions, quotes: list.quotes),
-                              market: $market, timer: $timer,
+                              market: $market, timer: $timer, automatic: automatic,
                               status: MarketRotationStatus(timer: timer, running: canRotate, chinese: chinese, current: focus?.symbol,
                                                            members: visible, quotes: list.quotes, ticks: list.ticks, names: names))
     }

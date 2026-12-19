@@ -185,6 +185,17 @@ struct Overview: View {
         return (bars.filter { $0.close.isFinite && $0.close > 0 }, price, last?.day)
     }
 
+    /// Use the same validated tick as the price. A daily bar date is not the time we fetched it.
+    static func quoteTiming(_ history: QuoteHistory, day: String?, tick: IntradayQuote?, at now: Date, chinese: Bool) -> (basis: String, age: String) {
+        if let tick {
+            let time = MinuteClock.label(tick.timestamp, zone: TimeZone(identifier: history.timezone) ?? .gmt)
+            return (tick.phase.label(chinese: chinese) + " · " + time,
+                    (chinese ? "分时 " : "Quote ") + MarketAge.label(tick.timestamp, at: now, chinese: chinese))
+        }
+        return ((chinese ? "日线 " : "Daily ") + (day ?? "—"),
+                (chinese ? "获取于 " : "Fetched ") + MarketAge.label(history.fetchedAt, at: now, chinese: chinese))
+    }
+
     private func tile(_ p: Position, now: Date) -> some View {
         Button { period = 63; route = .stock(p.symbol) } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -199,7 +210,11 @@ struct Overview: View {
                     Text(mark.price.formatted() + " " + q.displayUnit(chinese: chinese)).lineLimit(1).minimumScaleFactor(0.65)
                     PriceChart(prices: mark.bars.map(\.close), tint: appearance.chart(change), compact: true, chinese: chinese, currency: q.chartCurrency)
                     Text(change.map { String(format: "%+.2f%%", $0) } ?? "—").foregroundStyle(color).bold()
-                    Text(tick?.phase.label(chinese: chinese) ?? mark.day ?? "—").font(.caption).foregroundStyle(.secondary)
+                    let timing = Self.quoteTiming(q, day: mark.day, tick: tick, at: now, chinese: chinese)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(timing.basis)
+                        Text(timing.age)
+                    }.font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
                 } else { Text(t("No quote", "暂无报价")).foregroundStyle(.secondary) }
             }.monospacedDigit().padding(10).frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
                 .background(.secondary.opacity(0.07), in: .rect(cornerRadius: 12))
@@ -366,8 +381,10 @@ struct Overview: View {
         if let history = quotes[symbol], let mark = Self.cardMark(history, tick: nil, count: period, at: now) {
             let price = mark.price.formatted()
             let unit = history.displayUnit(chinese: chinese)
-            let day = mark.day ?? "—"
+            let day = t("Daily ", "日线 ") + (mark.day ?? "—")
             Text(verbatim: "\(price) \(unit)  ·  \(day)").font(.headline)
+            Text(t("Fetched ", "获取于 ") + MarketAge.stamp(history.fetchedAt, zone: history.timezone))
+                .font(.caption).foregroundStyle(.secondary)
             Picker("", selection: $period) {
                 ForEach([21, 63, 252], id: \.self) { Text(String($0) + t("D", "日")).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
