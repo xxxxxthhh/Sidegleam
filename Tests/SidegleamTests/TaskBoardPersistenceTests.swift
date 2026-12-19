@@ -67,6 +67,23 @@ final class TaskBoardPersistenceTests: XCTestCase {
         XCTAssertEqual(try TaskStore(url: fileURL).load().count, 1)
     }
 
+    func testExistingQuarantineKeepsBothFilesAndDisablesSaving() throws {
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let aside = directory.appendingPathComponent("tasks.corrupt.json")
+        let previous = Data("first damaged list".utf8)
+        let current = Data("second damaged list".utf8)
+        try previous.write(to: aside)
+        try current.write(to: fileURL)
+
+        let model = TaskBoardModel(storeProvider: { TaskStore(url: self.fileURL) })
+        model.loadIfNeeded()
+        XCTAssertEqual(model.notice, .loadFailed)
+        model.add(title: "Session only", due: nil, priority: .none)
+        XCTAssertEqual(try Data(contentsOf: aside), previous)
+        XCTAssertEqual(try Data(contentsOf: fileURL), current)
+    }
+
     func testNewerVersionIsNeverOverwritten() throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let future = Data(#"{"version":99,"tasks":[]}"#.utf8)

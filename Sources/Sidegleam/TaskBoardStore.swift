@@ -43,7 +43,7 @@ struct TaskStore: Sendable {
     /// Moves an unreadable file aside (kept, never deleted) so the next save cannot overwrite it.
     func quarantine() throws {
         let aside = url.deletingPathExtension().appendingPathExtension("corrupt.json")
-        if FileManager.default.fileExists(atPath: aside.path) { try FileManager.default.removeItem(at: aside) }
+        // An existing quarantine makes the move fail, preserving both files and disabling saves.
         try FileManager.default.moveItem(at: url, to: aside)
     }
 }
