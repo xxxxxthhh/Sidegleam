@@ -256,7 +256,7 @@ struct EarningsView: View {
 
     // MARK: Body
 
-    var body: some View {
+    private var calendarLayout: some View {
         GeometryReader { geo in
             VStack(alignment: .leading, spacing: 14) {
                 header
@@ -318,7 +318,18 @@ struct EarningsView: View {
         }
         .background(palette.backdrop)
         .foregroundStyle(palette.ink)
-        .modifier(EarningsActivityHold(active: workspaceModal || choosingFile || linkingCall != nil || callDraft != nil || draft != nil || pendingDelete != nil || askClear || askClearHistory || showHistoryBatch || showCloses || showCoverage || showMonths || askFetch || askHourly || picking != nil))
+    }
+
+    private var holdsActivity: Bool {
+        let editing = linkingCall != nil || callDraft != nil || draft != nil || pendingDelete != nil
+        let reviewing = showHistoryBatch || showCloses || showCoverage || showMonths
+        let confirming = askClear || askClearHistory || askFetch || askHourly || picking != nil
+        return workspaceModal || choosingFile || editing || reviewing || confirming
+    }
+
+    private var activeCalendar: some View {
+        calendarLayout
+        .modifier(EarningsActivityHold(active: holdsActivity))
         .environment(\.earningsActivity, activity)
         .onContinuousHover { _ in if scope == .week && week.page != 0 { activity.touch() } }
         .onChange(of: selection) { activity.touch() }
@@ -404,6 +415,10 @@ struct EarningsView: View {
         .onChange(of: store.historyArchive.count) { refreshHistoryCount() }
         .onChange(of: store.events) { refreshHistoryCount() }
         .onDisappear { fetchTask?.cancel() }
+    }
+
+    private var calendarSheets: some View {
+        activeCalendar
         .sheet(isPresented: $showMonths, onDismiss: { selectedMonth = nil; reportStorage() }) {
             EarningsMonths(store: store, chinese: chinese, today: today, selected: selectedMonth)
         }
@@ -469,7 +484,12 @@ struct EarningsView: View {
                            },
                            onCancel: { draft = nil })
         }
-        .alert(tr("Delete this entry?", "删除这条记录？"), isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), presenting: pendingDelete) { event in
+    }
+
+    var body: some View {
+        let showDelete = Binding<Bool>(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })
+        return calendarSheets
+        .alert(tr("Delete this entry?", "删除这条记录？"), isPresented: showDelete, presenting: pendingDelete) { event in
             Button(tr("Delete", "删除"), role: .destructive) {
                 store.delete(id: event.id)
                 reportStorage()

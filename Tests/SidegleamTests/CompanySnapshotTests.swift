@@ -136,7 +136,18 @@ struct CompanySnapshotTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let midnight = try #require(calendar.date(from: DateComponents(year: 2027, month: 2, day: 1)))
-        let release = EarningsMoment(day: "2027-02-01", time: "00:00", zone: TimeZone.current.identifier)
+        // The host may report GMT rather than the supported UTC spelling.
+        func moment(in zone: String) -> EarningsMoment {
+            EarningsMoment(day: "2027-02-01", time: "00:00", zone: zone)
+        }
+        let local = moment(in: calendar.timeZone.identifier)
+        let release: EarningsMoment
+        if local.instant == midnight {
+            release = local
+        } else {
+            let zones = ["UTC"] + TimeZone.knownTimeZoneIdentifiers
+            release = try #require(zones.lazy.map { moment(in: $0) }.first { $0.instant == midnight })
+        }
         let first = EarningsEvent(symbol: "ABC", day: release.day, releaseTime: release, callTime: release, updatedAt: midnight - 60)
         let second = EarningsEvent(symbol: "ABC", day: "2027-02-02", updatedAt: midnight - 60)
         let context = CompanyContext(events: [first, second], expectedMonths: ["ABC": "2027-01"])
