@@ -35,6 +35,6 @@ Two separate modes, chosen with a segmented control at the top. The app always o
 
 - All-day dates keep their calendar day. Timed reminders use the local day and 24-hour clock. Within a group and priority, earlier days come first, then all-day entries before timed entries in time order. Overdue means a previous day. Local task copies retain only the local day.
 - Limits: title 200 characters, notes 2,000. Invalid due days are dropped.
-- Unreadable file: kept as `tasks.corrupt.json` and a new list starts. File from a newer version: left untouched, changes stay in memory with a warning.
+- If the task file cannot be decoded, Sidegleam moves it to `tasks.corrupt.json` and starts a new list. If that backup already exists, both files stay untouched. In that case, or if the task file requires a newer version, a warning appears and changes stay in memory only.
 - No recurrence, subtasks, sorting options, multi-device sync or reminder alerts. Reminders mode lists incomplete items only and cannot create, edit or delete reminders. Write-back only toggles completion.
 - Notes of reminders are not read.
