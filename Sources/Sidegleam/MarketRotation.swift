@@ -9,6 +9,12 @@ struct MarketRotation: Equatable {
     var started = Date.distantPast
     static let interval: TimeInterval = 10
 
+    func refreshLabel(automatic: Bool, chinese: Bool) -> String? {
+        guard enabled else { return nil }
+        if chinese { return automatic ? "自动刷新已开" : "自动刷新已关" }
+        return automatic ? "Auto-refresh on" : "Auto-refresh off"
+    }
+
     mutating func pin(at now: Date) {
         if enabled { pinnedUntil = now + 60 }
     }
@@ -176,6 +182,7 @@ struct MarketGroupBar: View {
     let totals: [MarketSelection.Group: Int]
     @Binding var market: MarketSelection
     @Binding var timer: MarketRotation
+    let automatic: Bool
     let status: MarketRotationStatus
     private var groups: some View {
         Picker(chinese ? "分组" : "Group", selection: Binding(get: { market.group }, set: { group in
@@ -190,7 +197,11 @@ struct MarketGroupBar: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            if timer.enabled { status.frame(width: 210) }
+            if let label = timer.refreshLabel(automatic: automatic, chinese: chinese) {
+                status.frame(width: 210)
+                Text(label).font(.caption).fixedSize()
+                    .help(chinese ? "仅表示开关状态，报价时间请看行情详情。" : "Switch setting only. Check the quote time in details.")
+            }
             // Only a click clears the pin; a jump pin set while restoring the switch on mount survives.
             Toggle(chinese ? "轮播" : "Rotate", isOn: Binding(get: { timer.enabled }, set: { timer.enabled = $0; timer.pinnedUntil = .distantPast }))
                 .toggleStyle(.switch).controlSize(.small).fixedSize()

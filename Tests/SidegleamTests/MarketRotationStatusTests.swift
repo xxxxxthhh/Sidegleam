@@ -6,6 +6,16 @@ import Testing
 /// pick at the same instant, the session prefix must come from that symbol's own valid quote, and expired, cross-day and
 /// lunch-break quotes must not appear as candidates.
 struct MarketRotationStatusTests {
+    @Test func rotationDoesNotImplyAutomaticRefresh() {
+        var timer = MarketRotation(enabled: true)
+        #expect(timer.refreshLabel(automatic: false, chinese: true) == "自动刷新已关")
+        #expect(timer.refreshLabel(automatic: true, chinese: false) == "Auto-refresh on")
+        timer.hovering = true
+        #expect(timer.refreshLabel(automatic: false, chinese: false) == "Auto-refresh off")
+        timer.enabled = false
+        #expect(timer.refreshLabel(automatic: true, chinese: true) == nil)
+    }
+
     private let positions = MarketRotationSample.positions
     private let quotes = MarketRotationSample.quotes
     private let ticks = MarketRotationSample.ticks

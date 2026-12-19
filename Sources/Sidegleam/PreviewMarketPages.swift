@@ -234,11 +234,11 @@ private final class HealthRetryScript: @unchecked Sendable {
             ]
             return AnyView(VStack(alignment: .leading, spacing: 10) {
                 Text(chinese ? "轮播状态 · 固定时刻" : "Rotation status · fixed instants").font(.headline)
-                ForEach(Array(scenes.enumerated()), id: \.offset) { _, scene in
+                ForEach(Array(scenes.enumerated()), id: \.offset) { index, scene in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(chinese ? scene.1 : scene.0).font(.caption).foregroundStyle(.secondary)
                         MarketGroupBar(chinese: chinese, totals: selection.visibleCounts(positions, quotes: quotes),
-                                       market: .constant(selection), timer: .constant(scene.4),
+                                       market: .constant(selection), timer: .constant(scene.4), automatic: index == 1,
                                        status: MarketRotationStatus(timer: scene.4, running: scene.5, chinese: chinese, current: scene.3,
                                                                     members: selection.members(positions, quotes: quotes),
                                                                     quotes: quotes, ticks: ticks, names: MarketRotationSample.names,
