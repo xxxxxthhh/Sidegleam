@@ -2,6 +2,8 @@
 
 Sidegleam opens in offline Demo. To request live daily prices, switch to Personal, choose Sources, and supply a provider key. Enter an equity ticker such as `AAPL` or qualify its exchange as in `SHOP:TSX`. The history client requests up to 500 daily rows for each symbol requested by Personal.
 
+Overview shows the daily bar date and how long ago that symbol was fetched. An active intraday quote shows its session, exchange-local quote time and age instead. The daily chart drawer and portfolio still use daily bars, which can change before close.
+
 Each HTTPS GET sends the ticker and optional exchange code to Twelve Data and sends the key in the Authorization header. The request contains no holdings, costs, portfolio values, or account information beyond the provider key. The market data client receives its transport and key from the caller. It has no storage, Keychain access, logging, or scheduler. Twelve Data may limit requests by plan. Sidegleam uses the provider's Retry-After interval when available and defaults to 60 seconds for a missing or invalid header.
 
 ## Company drawer

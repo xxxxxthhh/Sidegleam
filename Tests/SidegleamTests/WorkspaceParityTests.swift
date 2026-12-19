@@ -80,6 +80,23 @@ struct BoardLayoutTests {
         #expect(BoardLayout.drawer(1920) == 620)
     }
 
+    @MainActor @Test func dailyAgeIsIndependentOfCloseConfirmationAndTickExpiry() throws {
+        let morning = try Date("2026-12-14T14:35:00Z", strategy: .iso8601)
+        let now = morning + 355 * 60
+        let history = QuoteHistory(symbol: "EXMPL", currency: "USD", timezone: "America/New_York",
+                                   bars: [DailyPrice(day: "2026-12-11", close: 99), DailyPrice(day: "2026-12-14", close: 100)],
+                                   fetchedAt: morning)
+        let daily = Overview.quoteTiming(history, day: "2026-12-14", tick: nil, at: now, chinese: false)
+        #expect(daily.basis == "Daily 2026-12-14" && daily.age == "Fetched 5h ago")
+        #expect(Overview.quoteStatus([history], at: now).stale == 0)
+        #expect(Overview.quoteStatus([history], at: now + 32 * 60).stale == 1)
+        let tick = IntradayQuote(symbol: "EXMPL", currency: "USD", price: 102, timestamp: now - 60, phase: .regular, base: 99)
+        #expect(tick.valid(for: history, at: now))
+        #expect(!tick.valid(for: history, at: now + 21 * 60))
+        let live = Overview.quoteTiming(history, day: nil, tick: tick, at: now, chinese: true)
+        #expect(live.basis == "交易中 · 15:29" && live.age == "分时 1 分钟前")
+    }
+
     @Test func quoteSummaryShowsWarningsOnlyWhenPresent() {
         #expect(Overview.quoteSummary((0, 0, 0), chinese: false) == "0 priced")
         #expect(Overview.quoteSummary((0, 0, 0), chinese: true) == "已报价 0")
