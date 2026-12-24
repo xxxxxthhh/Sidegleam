@@ -793,7 +793,9 @@ final class NewsStoreTests: XCTestCase {
     func testSavedRankedMatchesSurviveEvictionAndRejectReusedIDs() throws {
         let persistence = tempPersistence()
         let client = ScriptedClient([])
-        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let now = Date(timeIntervalSince1970: 1_796_040_000) // Noon UTC; both rankings fall on this day.
         func member(_ suffix: String) -> NewsRankedMember {
             NewsRankedMember(item: NewsItem(id: "shared", sourceID: "s", sourceTitle: "Wire", title: "Update",
                                             link: "https://example.org/" + suffix, published: now, snippet: ""))
@@ -814,10 +816,10 @@ final class NewsStoreTests: XCTestCase {
         XCTAssertEqual(store.savedReading(saved), .missing)
         let matches = store.rankedMatches(for: saved)
         XCTAssertEqual(matches.map(\.id), ["new", "old"])
-        let day = Calendar.current.startOfDay(for: now)
+        let day = calendar.startOfDay(for: now)
         let filter = NewsSelection(positions: [], onlyHeld: false, query: "")
-        XCTAssertTrue(filter.days(matches, expanded: []).flatMap(\.visible).isEmpty)
-        XCTAssertEqual(filter.days(matches, expanded: [day]).flatMap(\.visible).count, 2)
+        XCTAssertTrue(filter.days(matches, expanded: [], calendar: calendar).flatMap(\.visible).isEmpty)
+        XCTAssertEqual(filter.days(matches, expanded: [day], calendar: calendar).flatMap(\.visible).count, 2)
         XCTAssertTrue(store.removeSaved(saved))
         XCTAssertTrue(store.rankedMatches(for: saved).isEmpty)
         XCTAssertEqual(client.requestCount, 0)

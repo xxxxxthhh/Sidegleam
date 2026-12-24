@@ -26,15 +26,19 @@ struct NewsActions: View {
 extension View {
     func confirmUnsave(_ target: Binding<SavedNewsItem?>, store: NewsStore, chinese: Bool,
                        removed: @escaping (String) -> Void = { _ in }) -> some View {
-        confirmationDialog(chinese ? "取消收藏这条新闻？" : "Remove this saved story?",
-                           isPresented: Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }),
-                           titleVisibility: .visible, presenting: target.wrappedValue) { story in
+        let title = chinese ? "取消收藏这条新闻？" : "Remove this saved story?"
+        let isPresented = Binding<Bool>(get: { target.wrappedValue != nil },
+                                        set: { if !$0 { target.wrappedValue = nil } })
+        return confirmationDialog(title, isPresented: isPresented, titleVisibility: .visible,
+                                  presenting: target.wrappedValue) { (story: SavedNewsItem) in
             Button(chinese ? "取消收藏" : "Unsave", role: .destructive) {
                 if store.removeSaved(story) { removed(story.id) }
             }
             Button(chinese ? "保留" : "Keep", role: .cancel) {}
         } message: { story in
-            Text(story.title + "\n" + (story.link.map { $0 + "\n" } ?? "") + (chinese ? "若原文已移出订阅缓存，取消收藏后可能无法找回。" : "If the feed no longer contains this story, you may lose access to it."))
+            let link = story.link.map { $0 + "\n" } ?? ""
+            let warning = chinese ? "若原文已移出订阅缓存，取消收藏后可能无法找回。" : "If the feed no longer contains this story, you may lose access to it."
+            Text(verbatim: "\(story.title)\n\(link)\(warning)")
         }
     }
 }

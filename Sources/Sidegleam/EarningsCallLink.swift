@@ -52,11 +52,13 @@ struct EarningsCallLinkSheet: View {
     private func t(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     var body: some View {
         let options = store.events.reversed().compactMap { EarningsCallLink(call, $0) }
-        VStack(alignment: .leading, spacing: 12) {
+        let selectedUnavailable = selected.map { !options.contains($0) } ?? false
+        return VStack(alignment: .leading, spacing: 12) {
             Text(t("Attach call to report", "将会议关联到财报") + " · " + call.symbol).font(.title2.bold())
             if let time = call.callTime {
-                Text([time.day, time.time, time.zone, (call.callStatus ?? .unknown).label(chinese), call.fiscalPeriod].compactMap { $0 }.joined(separator: " · "))
-                    .font(.callout).monospacedDigit()
+                let status = (call.callStatus ?? .unknown).label(chinese)
+                let fields: [String?] = [time.day, time.time, time.zone, status, call.fiscalPeriod]
+                Text(fields.compactMap { $0 }.joined(separator: " · ")).font(.callout).monospacedDigit()
             }
             Text(t("Standalone source · ", "独立会议来源 · ") + call.source.label(chinese: chinese)).font(.caption)
             Text(t("Choose a report for this listing. Samples, conflicting periods, different meetings and conflicting call statuses are excluded.", "请选择同一代码的财报。示例、财报期冲突、已有其他会议或会议状态冲突的条目已排除。"))
@@ -81,8 +83,10 @@ struct EarningsCallLinkSheet: View {
             }
             if let selected {
                 let result = selected.merged
-                Text(t("Report day · ", "财报原始日期 · ") + result.day + "   /   " + t("Call day · ", "会议原始日期 · ") + (result.callTime?.day ?? "—"))
-                    .fontWeight(.medium)
+                let reportLabel = t("Report day · ", "财报原始日期 · ")
+                let callLabel = t("Call day · ", "会议原始日期 · ")
+                let callDay = result.callTime?.day ?? "—"
+                Text("\(reportLabel)\(result.day)   /   \(callLabel)\(callDay)").fontWeight(.medium)
                 if let period = result.fiscalPeriod {
                     Text(t("Period after linking · ", "关联后财报期 · ") + period).font(.callout)
                 }
@@ -96,7 +100,7 @@ struct EarningsCallLinkSheet: View {
             }
             Text(t("Attaching removes the standalone row. The report retains its date, release status, results and notes. The call may supply a missing period or year.", "关联后移除独立会议行。原财报日期、发布状态、结果和研究关联均保留。会议可补全缺失的财报期或年份。"))
                 .fixedSize(horizontal: false, vertical: true)
-            if failed || store.event(id: call.id) != call || selected.map({ !options.contains($0) }) == true {
+            if failed || store.event(id: call.id) != call || selectedUnavailable {
                 Text(t("Records changed or could not be saved. Reopen to review.", "记录已变化或无法保存，请重新打开核对。" )).foregroundStyle(.orange)
             }
             HStack {
@@ -105,7 +109,7 @@ struct EarningsCallLinkSheet: View {
                 Button(t("Attach and remove standalone row", "关联并移除独立行")) {
                     guard let selected, store.attachCall(selected) else { failed = true; return }
                     saved(selected.id)
-                }.disabled((selected.map { !options.contains($0) } ?? true) || store.event(id: call.id) != call)
+                }.disabled(selected == nil || selectedUnavailable || store.event(id: call.id) != call)
             }
         }.padding(22).frame(width: 560)
     }
