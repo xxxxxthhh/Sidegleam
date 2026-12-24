@@ -16,4 +16,10 @@ for path in Path("Sources").rglob("*.swift"):
     if path.stem in {"Dashboard", "Instruments", "PriceChart"}:
         if re.search(r"WebClient|Vault|FileManager|UserDefaults|EKEvent|WorkspaceAccess|NotificationCenter|URLRequest", body):
             raise SystemExit(f"Demo isolation violation in {path}")
+# Paid data that is licensed to one person must not arrive with ported code, fixtures or notes.
+licensed_source = re.compile(rb"equibles\.com|\beq_[A-Za-z0-9]{16,}", re.IGNORECASE)
+for folder in ("Sources", "Tests", "Resources", "docs"):
+    for path in Path(folder).rglob("*"):
+        if path.is_file() and licensed_source.search(path.read_bytes()):
+            raise SystemExit(f"Licensed data source or key in {path}")
 print("Capability check passed")
